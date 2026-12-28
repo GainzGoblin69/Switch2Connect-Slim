@@ -12,7 +12,7 @@ It has:
   - Wii is for the Dolphin emulator. The right Joy-Con is the Wii Remote and the left Joy-Con is the Nunchuk. See "Wii mode in Dolphin" below.
   - Wii Real is also for Dolphin: each player shows up as a **real** Wii Remote with a Nunchuk. See "Wii Real mode in Dolphin" below.
   - Mouse turns the gyro into a mouse: ZR is left click, ZL is right click. The stick on the Joy-Con that's moving the mouse is a scroll wheel (up/down and left/right) and doesn't move the pointer. The other buttons keep working as the controller type you were using. Click another mode to leave Mouse mode.
-  - **Shortcut:** hold **SL + SR** on either Joy-Con (or **GL + GR** on a Pro Controller 2) for 3 seconds to switch to Mouse mode. The controller plays three strong chirps rising in pitch. Hold them again for 3 seconds to go back to the mode you were in; the chirps fall in pitch.
+  - **Shortcut:** hold **SL + SR** on the **right** Joy-Con (or **GL + GR** on a Pro Controller 2) for 3 seconds to switch to Mouse mode. The controller plays three strong chirps rising in pitch. Hold them again for 3 seconds to go back to the mode you were in; the chirps fall in pitch.
   - **Joy-Con mouse sensor:** in Mouse mode you can also slide a Joy-Con on a desk like a real mouse (L/R = left click, ZL/ZR = right click). When you lift it, the gyro takes over after 1 second, with a quick buzz. If up/down moves slower than left/right, raise **Sensor up/down speed** in the MOUSE section. **Sensor speed** there speeds up or slows down the sensor only; the gyro's speed doesn't change. The MOUSE section appears only in Mouse mode. The sensor is off in every other mode, so resting a Joy-Con on a table never moves the mouse while you play.
 - **Calibrate Gyro.** Put the controllers down on a flat surface, click the button, and don't touch them for about 8 seconds.
 - **Check for Updates.** The app also checks by itself when it starts. When a new version is out, click **Update Now**: it downloads the new version, keeps your settings, and restarts.
@@ -71,6 +71,7 @@ Wii Real creates a virtual USB Wii Remote for each connected player (right Joy-C
 1. In this app, click **Wii Real**. It needs the WinUHid driver; if you've used Xbox mode, it's already installed.
 2. In Dolphin, click **Controllers**. Set **Wii Remote 1** to **Real Wii Remote** (and 2-4 for more players). Under **Real Wii Remotes**, tick **Continuous Scanning**.
 3. Start a game. Point with the right Joy-Con; press **R** to recenter the pointer.
+4. For games that use only the Wii Remote, hold **SL + SR on the left Joy-Con** for 3 seconds to unplug the Nunchuk (two notes going down). Hold them again to plug it back in (two notes going up, then a snap). The player card shows "Nunchuk unplugged" while it's out, and it stays unplugged if the Joy-Cons reconnect.
 
 Buttons are the same as Wii mode (A = A, B = ZR, 1/2 = Y/X, -/+/Home, D-pad = left Joy-Con arrows or right stick, Nunchuk C/Z = L/ZL). Tilt, swing and shake are your real Joy-Con motion, so shaking the Nunchuk works too.
 

@@ -97,9 +97,10 @@ class _HidDevice:
 class VirtualWiimote:
     """One player's virtual Wii Remote: device, protocol model and 200 Hz loop."""
 
-    def __init__(self, slot, vc):
+    def __init__(self, slot, vc, nunchuk_plugged=True):
         self.slot = slot
         self.vc = vc
+        self.nunchuk_plugged = nunchuk_plugged   # False = "unplugged" by the player
         self.model = WiimoteDevice(rumble_callback=self._on_rumble)
         self.builder = WiimoteInputBuilder()
         self._wake = threading.Event()
@@ -121,7 +122,7 @@ class VirtualWiimote:
         pro = next((c for c in controllers if not _safe(c.is_joycon)), None)
         horizontal = getattr(vc, "hold_mode", "Vertical") == "Horizontal" and len(controllers) == 1
         if right is not None:
-            return right, left, False, horizontal
+            return right, (left if self.nunchuk_plugged else None), False, horizontal
         if pro is not None:
             return pro, None, True, False
         return None, None, False, False
@@ -206,6 +207,7 @@ class WiimoteManager:
         self.remotes = {}     # slot -> VirtualWiimote
         self.active = False
         self.last_error = None
+        self.unplugged = set()   # slots whose Nunchuk the player unplugged
 
     def start(self):
         self.active = True
@@ -234,11 +236,28 @@ class WiimoteManager:
         for slot, vc in wanted.items():
             if slot not in self.remotes:
                 try:
-                    self.remotes[slot] = VirtualWiimote(slot, vc)
+                    self.remotes[slot] = VirtualWiimote(slot, vc, slot not in self.unplugged)
                     self.last_error = None
                 except Exception as exc:
                     self.last_error = str(exc)
                     logger.exception("Couldn't create virtual Wii Remote %d", slot + 1)
+
+    def toggle_nunchuk(self, slot):
+        """Unplug or plug in a player's Nunchuk. Returns True if now plugged in,
+        False if unplugged, None if that player has no virtual Wii Remote."""
+        remote = self.remotes.get(slot)
+        if remote is None:
+            return None
+        remote.nunchuk_plugged = not remote.nunchuk_plugged
+        if remote.nunchuk_plugged:
+            self.unplugged.discard(slot)
+        else:
+            self.unplugged.add(slot)
+        return remote.nunchuk_plugged
+
+    def is_nunchuk_plugged(self, slot):
+        remote = self.remotes.get(slot)
+        return None if remote is None else remote.nunchuk_plugged
 
     def _remove(self, slot):
         remote = self.remotes.pop(slot, None)

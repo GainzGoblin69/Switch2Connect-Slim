@@ -136,7 +136,7 @@ discoverer.CHIP_ONLY = True
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.12"
+SLIM_VERSION_NUMBER = "1.13"
 CHIP_NAME = "ESP32-S3 N16R8"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
@@ -163,21 +163,23 @@ MODE_HINTS = {
     "Wii": "For Dolphin: right Joy-Con = Wii Remote, left Joy-Con = Nunchuk. "
            "Click Set Up Dolphin once, then load the profile in Dolphin.",
     "Wii Real": "For Dolphin: each player shows up as a real Wii Remote with a Nunchuk. In Dolphin, "
-                "set the Wii Remote to Real Wii Remote and tick Continuous Scanning. R recenters the pointer.",
+                "set the Wii Remote to Real Wii Remote and tick Continuous Scanning. R recenters the pointer. "
+                "Hold SL + SR on the left Joy-Con for 3 seconds to unplug or plug in the Nunchuk.",
     "Mouse": "Gyro moves the mouse. ZR = left click, ZL = right click. The stick on the Joy-Con "
              "moving the mouse scrolls (up/down/left/right). "
-             "Hold SL + SR for 3 seconds to go back.",
+             "Hold SL + SR on the right Joy-Con for 3 seconds to go back.",
 }
 CATEGORIES = ["xbox", "ps4", "ps5_winuhid", "ps5_usbip", "switch1", "switch2"]
 
-# Hold SL + SR on a Joy-Con (or GL + GR on a Pro Controller 2) for 3 seconds to
-# switch to Mouse mode and back.
+# 3-second holds:
+#   right Joy-Con SL + SR (or GL + GR on a Pro Controller 2): Mouse mode on/off
+#   left Joy-Con SL + SR: unplug / plug in the Nunchuk (Wii Real mode)
 COMBO_HOLD_SECONDS = 3.0
 COMBO_POLL_MS = 50
-COMBO_PAIRS = (
-    (0x00200000, 0x00100000),  # left Joy-Con: SL_L + SR_L
-    (0x00000020, 0x00000010),  # right Joy-Con: SL_R + SR_R
-    (0x02000000, 0x01000000),  # Pro Controller 2: GL + GR
+COMBO_ACTIONS = (
+    ("mouse", 0x00000020, 0x00000010),    # right Joy-Con: SL_R + SR_R
+    ("mouse", 0x02000000, 0x01000000),    # Pro Controller 2: GL + GR
+    ("nunchuk", 0x00200000, 0x00100000),  # left Joy-Con: SL_L + SR_L
 )
 # Chirp played on the controller when Mouse mode turns on (pitch rising) or off
 # (falling): three notes, each a short low thump for the "strong" feel followed by
@@ -193,6 +195,10 @@ CHIRP_THUMP_SECONDS = 0.035
 CHIRP_GAP_SECONDS = 0.06
 CHIRP_THUMP = dict(lf_freq=0x0A0, lf_amp=700, hf_freq=0x1E1, hf_amp=0)
 CHIRP_HF_AMP = 950
+# Nunchuk unplug / plug in sound: two held notes (no sweep, unlike the Mouse chirp).
+NUNCHUK_NOTE_LOW = 0x160
+NUNCHUK_NOTE_HIGH = 0x1D8
+NUNCHUK_THUMP = dict(lf_freq=0x080, lf_amp=760, hf_freq=0x1E1, hf_amp=0)
 # Quick tick when the gyro takes over the mouse after the Joy-Con is lifted.
 GYRO_TAKEOVER_TICK = dict(lf_freq=0x0C0, lf_amp=250, hf_freq=0x1C8, hf_amp=600)
 GYRO_TAKEOVER_SECONDS = 0.05
@@ -711,6 +717,11 @@ class SlimWindow(ControllerWindow):
                 tk.Label(card, text="Controller", font=self._font(10), bg=BLOCK, fg=TEXT).pack(expand=True)
             tk.Label(card, text=self._battery_text(vc), font=self._font(8, bold=False), bg=BLOCK,
                      fg=DIM).pack()
+            manager = getattr(self, "_wiimotes", None)
+            if (manager is not None and self._current_mode() == "Wii Real"
+                    and manager.is_nunchuk_plugged(index) is False):
+                tk.Label(card, text="Nunchuk unplugged", font=self._font(8), bg=BLOCK,
+                         fg=WARN).pack()
             b = self._button(card, "Disconnect", lambda i=index: self._on_disconnect(i))
             b.config(font=self._font(8), pady=p(1))
             b.pack(pady=(p(2), p(6)))
@@ -765,7 +776,7 @@ class SlimWindow(ControllerWindow):
         else:
             hint = MODE_HINTS.get(current, "")
             hint = (hint + "\n" if hint else "") + \
-                "Tip: hold SL + SR on a Joy-Con for 3 seconds to switch to Mouse mode and back."
+                "Tip: hold SL + SR on the right Joy-Con for 3 seconds to switch to Mouse mode and back."
         manager = getattr(self, "_wiimotes", None)
         if current == "Wii Real" and manager is not None and manager.last_error:
             hint = "Couldn't create a virtual Wii Remote: " + manager.last_error
@@ -901,7 +912,11 @@ class SlimWindow(ControllerWindow):
     # ------------------------------------------------------ mouse mode combo
     @staticmethod
     def _combo_held(buttons):
-        return any((buttons & a) and (buttons & b) for a, b in COMBO_PAIRS)
+        """The action whose two buttons are both held, or None."""
+        for action, a, b in COMBO_ACTIONS:
+            if (buttons & a) and (buttons & b):
+                return action
+        return None
 
     def _poll_mouse_combo(self):
         """Watch every controller for a 3-second SL + SR hold."""
@@ -920,11 +935,14 @@ class SlimWindow(ControllerWindow):
                     state = self._combo_holds.get(key)
                     if not held:
                         self._combo_holds.pop(key, None)
-                    elif state is None:
-                        self._combo_holds[key] = {"since": now, "fired": False}
+                    elif state is None or state["action"] != held:
+                        self._combo_holds[key] = {"since": now, "fired": False, "action": held}
                     elif not state["fired"] and now - state["since"] >= COMBO_HOLD_SECONDS:
                         state["fired"] = True  # once per hold; release to use it again
-                        self._toggle_mouse_from_controller(vc)
+                        if held == "mouse":
+                            self._toggle_mouse_from_controller(vc)
+                        else:
+                            self._toggle_nunchuk_from_controller(vc)
             for key in list(self._combo_holds):
                 if key not in seen:
                     del self._combo_holds[key]
@@ -994,6 +1012,34 @@ class SlimWindow(ControllerWindow):
                                CHIRP_SWEEP_SECONDS))
             frames.append((off, CHIRP_GAP_SECONDS))
         return frames
+
+    def _toggle_nunchuk_from_controller(self, vc):
+        """Left Joy-Con SL + SR: unplug or plug in this player's Nunchuk (Wii Real only)."""
+        if self._current_mode() != "Wii Real":
+            return
+        manager = getattr(self, "_wiimotes", None)
+        slot = next((i for i, v in enumerate(getattr(self, "current_controllers", None) or [])
+                     if v is vc), None)
+        if manager is None or slot is None:
+            return
+        plugged = manager.toggle_nunchuk(slot)
+        if plugged is None:
+            return
+        logger.info("Player %d Nunchuk %s", slot + 1, "plugged in" if plugged else "unplugged")
+        self._play_pattern(vc, self._nunchuk_frames(plugged))
+        self._render_controllers()
+
+    @staticmethod
+    def _nunchuk_frames(plugged):
+        """A plug-like sound: unplug = high then low note; plug in = low, high, then a snap."""
+        from controller import VibrationData
+        off = VibrationData(lf_amp=0, hf_amp=0)
+        thump = VibrationData(**NUNCHUK_THUMP)
+        low = VibrationData(lf_freq=0x0E1, lf_amp=0, hf_freq=NUNCHUK_NOTE_LOW, hf_amp=CHIRP_HF_AMP)
+        high = VibrationData(lf_freq=0x0E1, lf_amp=0, hf_freq=NUNCHUK_NOTE_HIGH, hf_amp=CHIRP_HF_AMP)
+        if plugged:
+            return [(thump, 0.04), (low, 0.07), (off, 0.04), (high, 0.11), (off, 0.05), (thump, 0.05)]
+        return [(thump, 0.04), (high, 0.07), (off, 0.04), (low, 0.14)]
 
     def _play_chime(self, vc, rising):
         """Three strong chirps, rising in pitch (Mouse on) or falling (Mouse off)."""
