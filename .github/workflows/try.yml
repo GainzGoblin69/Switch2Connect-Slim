@@ -29,7 +29,12 @@ jobs:
             Start-Sleep 6
             Write-Host "ASK $mode -> $(Status)"
           }
-          Ask a "Xbox"; Ask b "Switch 1"; Ask c "PS5"
+          Ask a "Xbox"
+          Get-Content -Raw "$dir\romm-request.json"
+          python -c "import sys; sys.path.insert(0,'src'); import romm_remote; print('ALIVE', romm_remote.process_alive($PID))"
+          python -m pip install -q py-spy
+          py-spy dump --pid $p.Id | Select-Object -First 45
+          Ask b "Switch 1"; Ask c "PS5"
           Remove-Item "$dir\romm-request.json"; Start-Sleep 3
           Write-Host "DONE $(Status) running=$(-not $p.HasExited)"
           $s = Status | ConvertFrom-Json
