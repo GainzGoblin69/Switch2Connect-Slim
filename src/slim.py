@@ -91,8 +91,10 @@ if sys.stderr is not None:
 logging.basicConfig(level=logging.INFO, handlers=_handlers,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
+import asyncio
 import subprocess
 import threading
+import time
 import webbrowser
 import tkinter as tk
 
@@ -113,7 +115,7 @@ discoverer.CHIP_ONLY = True
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.3"
+SLIM_VERSION_NUMBER = "1.4"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
 PLAY_PROFILE = "Slim Play"
@@ -137,9 +139,29 @@ MODE_HINTS = {
     "Xbox": "Controllers appear as an Xbox One controller.",
     "Wii": "For Dolphin: right Joy-Con = Wii Remote, left Joy-Con = Nunchuk. "
            "Click Set Up Dolphin once, then load the profile in Dolphin.",
-    "Mouse": "Gyro moves the mouse. ZR = left click, ZL = right click, right stick also moves the mouse.",
+    "Mouse": "Gyro moves the mouse. ZR = left click, ZL = right click, right stick also moves the mouse. "
+             "Hold SL + SR for 3 seconds to go back.",
 }
 CATEGORIES = ["xbox", "ps4", "ps5_winuhid", "ps5_usbip", "switch1", "switch2"]
+
+# Hold SL + SR on a Joy-Con (or GL + GR on a Pro Controller 2) for 3 seconds to
+# switch to Mouse mode and back.
+COMBO_HOLD_SECONDS = 3.0
+COMBO_POLL_MS = 50
+COMBO_PAIRS = (
+    (0x00200000, 0x00100000),  # left Joy-Con: SL_L + SR_L
+    (0x00000020, 0x00000010),  # right Joy-Con: SL_R + SR_R
+    (0x02000000, 0x01000000),  # Pro Controller 2: GL + GR
+)
+# Chime played on the controller: three strong buzzes whose pitch rises when
+# Mouse mode turns on and falls when it turns off. HD rumble frequencies are in
+# the app's frequency units (about Hz); amplitudes stay inside the Joy-Con's
+# 1023 total budget.
+CHIME_NOTES_UP = (330, 400, 481)
+CHIME_ON_MS = 120
+CHIME_GAP_MS = 70
+CHIME_LF_AMP = 560
+CHIME_HF_AMP = 460
 
 BG = gui.background_color
 BLOCK = gui.block_color
@@ -194,6 +216,9 @@ class SlimWindow(ControllerWindow):
         self.root.title("Switch 2 Connect Slim")
         self.root.after(1000, self._slim_tick)
         self.root.after(4000, lambda: self._check_for_updates(silent=True))
+        self._combo_holds = {}
+        self._mode_before_mouse = None
+        self.root.after(COMBO_POLL_MS, self._poll_mouse_combo)
 
     def _prepare_profiles(self):
         """Create the two profiles this window uses and start in Play mode."""
@@ -543,6 +568,8 @@ class SlimWindow(ControllerWindow):
             hint = MODE_HINTS["Mouse"] + f" Other buttons still act as {base}."
         else:
             hint = MODE_HINTS.get(current, "")
+            hint = (hint + "\n" if hint else "") + \
+                "Tip: hold SL + SR on a Joy-Con for 3 seconds to switch to Mouse mode and back."
         if self._slim_busy:
             hint = "Switching mode..."
         self._mode_hint.config(text=hint)
@@ -555,6 +582,7 @@ class SlimWindow(ControllerWindow):
         self.root.update_idletasks()
         try:
             if name == "Mouse":
+                self._mode_before_mouse = self._current_mode()
                 self._enter_mouse_mode()
             elif name == "Wii":
                 self._enter_wii_mode()
@@ -618,6 +646,82 @@ class SlimWindow(ControllerWindow):
             CONFIG.save_config()
         except Exception:
             logger.debug("save failed", exc_info=True)
+
+    # ------------------------------------------------------ mouse mode combo
+    @staticmethod
+    def _combo_held(buttons):
+        return any((buttons & a) and (buttons & b) for a, b in COMBO_PAIRS)
+
+    def _poll_mouse_combo(self):
+        """Watch every controller for a 3-second SL + SR hold."""
+        if getattr(self, "is_quitting", False):
+            return
+        try:
+            now = time.monotonic()
+            seen = set()
+            for vc in list(getattr(self, "current_controllers", None) or []):
+                for c in list(getattr(vc, "controllers", None) or []) if vc is not None else []:
+                    if c is None:
+                        continue
+                    key = id(c)
+                    seen.add(key)
+                    held = self._combo_held(int(getattr(c, "_prev_idle_buttons", 0) or 0))
+                    state = self._combo_holds.get(key)
+                    if not held:
+                        self._combo_holds.pop(key, None)
+                    elif state is None:
+                        self._combo_holds[key] = {"since": now, "fired": False}
+                    elif not state["fired"] and now - state["since"] >= COMBO_HOLD_SECONDS:
+                        state["fired"] = True  # once per hold; release to use it again
+                        self._toggle_mouse_from_controller(vc)
+            for key in list(self._combo_holds):
+                if key not in seen:
+                    del self._combo_holds[key]
+        except Exception:
+            logger.debug("mouse combo poll failed", exc_info=True)
+        self.root.after(COMBO_POLL_MS, self._poll_mouse_combo)
+
+    def _toggle_mouse_from_controller(self, vc):
+        if self._slim_busy:
+            return
+        current = self._current_mode()
+        if current == "Mouse":
+            target = self._mode_before_mouse
+            if target not in MODE_ORDER or target == "Mouse":
+                play = CONFIG.profiles.get(PLAY_PROFILE, {})
+                target = "Wii" if play.get("slim_start_in_wii") else {
+                    v: k for k, v in GAME_MODES.items()}.get(
+                    (play.get("driver_type"), play.get("simulation_mode")), "PS5")
+        else:
+            target = "Mouse"
+        logger.info("SL+SR held: switching from %s to %s", current, target)
+        self._on_mode_clicked(target)
+        if self._current_mode() == target:
+            self._play_chime(vc, rising=(target == "Mouse"))
+
+    def _play_chime(self, vc, rising):
+        """Three strong buzzes on every controller of this player."""
+        from controller import VibrationData
+        loop = getattr(vc, "loop", None)
+        controllers = [c for c in (getattr(vc, "controllers", None) or []) if c is not None]
+        if loop is None or not controllers:
+            return
+        notes = CHIME_NOTES_UP if rising else tuple(reversed(CHIME_NOTES_UP))
+        off = VibrationData(lf_amp=0, hf_amp=0)
+
+        def send(v):
+            for c in controllers:
+                try:
+                    asyncio.run_coroutine_threadsafe(
+                        c.set_vibration(v, v, v, ignore_freq_scaling=True, pair_sustain=False), loop)
+                except Exception:
+                    logger.debug("chime rumble failed", exc_info=True)
+
+        step = CHIME_ON_MS + CHIME_GAP_MS
+        for i, freq in enumerate(notes):
+            on = VibrationData(lf_freq=freq // 2, lf_amp=CHIME_LF_AMP, hf_freq=freq, hf_amp=CHIME_HF_AMP)
+            self.root.after(i * step, lambda v=on: send(v))
+            self.root.after(i * step + CHIME_ON_MS, lambda: send(off))
 
     def _sync_cemuhook(self):
         """The motion server for Dolphin runs only in Wii mode."""

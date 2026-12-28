@@ -11,6 +11,7 @@ It has:
   - Xbox switches to the WinUHid driver automatically. If WinUHid isn't installed, the app offers to install it.
   - Wii is for the Dolphin emulator. The right Joy-Con is the Wii Remote and the left Joy-Con is the Nunchuk. See "Wii mode in Dolphin" below.
   - Mouse turns the gyro into a mouse: ZR is left click, ZL is right click, and the right stick also moves the mouse. The other buttons keep working as the controller type you were using. Click another mode to leave Mouse mode.
+  - **Shortcut:** hold **SL + SR** on either Joy-Con (or **GL + GR** on a Pro Controller 2) for 3 seconds to switch to Mouse mode. The controller buzzes three times with a rising tone. Hold them again for 3 seconds to go back to the mode you were in; the tone falls.
 - **Calibrate Gyro.** Put the controllers down on a flat surface, click the button, and don't touch them for about 8 seconds.
 - **Check for Updates.** The app also checks by itself when it starts. When a new version is out, click **Update Now**: it downloads the new version, keeps your settings, and restarts.
 - **Chip Firmware...** opens the original firmware install and repair window.
