@@ -2,21 +2,24 @@
 #
 # Ported from Dolphin's emulated Wii Remote (Source/Core/Core/HW/WiimoteEmu:
 # EmuSubroutines.cpp, WiimoteEmu.cpp, I2CBus, Camera, Extension, Nunchuk,
-# Encryption; WiimoteCommon/DataReport.cpp), Copyright Dolphin Emulator Project,
+# Encryption, MotionPlus; WiimoteCommon/DataReport.cpp), Copyright Dolphin Emulator Project,
 # SPDX-License-Identifier: GPL-2.0-or-later. Used here under the GNU General Public
 # License v3 or later, as part of a modified version of Switch 2 Connect.
 #
 # In Dolphin's "Real Wii Remote" mode the Wii game itself talks to the device: it
 # reads calibration memory, sets report modes, sets up the IR camera and the
 # extension (including the Nunchuk's encryption) and expects acknowledgements.
-# This class answers all of that like a real Wii Remote with a Nunchuk plugged in.
+# This class answers all of that like a real Wii Remote Plus (MotionPlus built in)
+# with a Nunchuk plugged in.
 #
 # Usage: feed every output report the host writes to handle_output(), call
 # update(state) about 200 times a second, and send everything that
 # take_reports() returns as input reports. Reports are bytes: report ID + payload.
 # Thread-safe: handle_output() may run on another thread than update().
 
+import math
 import threading
+import zlib
 from dataclasses import dataclass
 
 from wiimote_crypto_tables import (
@@ -265,6 +268,253 @@ class Nunchuk:
         return n
 
 
+# --- MotionPlus ----------------------------------------------------------------
+MP_INACTIVE_ADDR, MP_ACTIVE_ADDR = 0x53, 0x52
+MP_PASSTHROUGH_OFFSET = 0xFE
+MP_MODES = (0x04, 0x05, 0x07)          # no passthrough, Nunchuk, Classic Controller
+MP_REG_CAL, MP_REG_EXT_CAL, MP_REG_CHALLENGE = 0x20, 0x40, 0x50
+MP_REG_INIT, MP_REG_CHALLENGE_TYPE, MP_REG_CAL_TRIGGER = 0xF0, 0xF1, 0xF2
+MP_REG_EXT_ID_4, MP_REG_CHALLENGE_STATE, MP_REG_EXT_ID_0, MP_REG_EXT_ID_5 = 0xF6, 0xF7, 0xF8, 0xF9
+MP_REG_ID = 0xFA
+MP_ACTIVATING, MP_PREPARING_X, MP_X_READY, MP_PREPARING_Y, MP_Y_READY = 0x00, 0x02, 0x0E, 0x14, 0x1A
+MP_CAL_ZERO = 1 << 15
+MP_CAL_SCALE_OFFSET = 0x4400
+MP_FAST_DEGREES, MP_SLOW_DEGREES = 0x4B0, 0x10E
+MP_ZERO_VALUE = MP_CAL_ZERO >> 2               # 14-bit sensor values
+MP_MAX_VALUE = (1 << 14) - 1
+_MP_VALUE_SCALE_DEG = math.degrees(MP_CAL_SCALE_OFFSET >> 2)
+MP_SLOW_SCALE = _MP_VALUE_SCALE_DEG / MP_SLOW_DEGREES
+MP_FAST_SCALE = _MP_VALUE_SCALE_DEG / MP_FAST_DEGREES
+MP_SLOW_MAX_RAD_PER_SEC = (1 << 13) / MP_SLOW_SCALE
+UPDATE_FREQ = 200
+# Dolphin's values for the "challenge" games run with a MotionPlus.
+_MP_MAGIC = int.from_bytes(b"DOLPHIN DOES WHAT NINTENDON'T.\x00", "big")
+_MP_CERT_N = int(
+    "67614561104116375676885818084175632651294951727285593632649596941616763967271774525888270484"
+    "88546653264235848263182009106217734439508352645687684489830161")
+_MP_SQRT_V = int(
+    "22331959796794118515742337844101477131884013381589363004659408068948154670914705521646304758"
+    "02483462872732436570235909421331424649287229820640697259759264")
+
+
+def _lround(x):
+    return int(math.floor(x + 0.5)) if x >= 0 else -int(math.floor(-x + 0.5))
+
+
+def motion_plus_gyro(angular_velocity):
+    """Dolphin's MotionPlus::GetGyroscopeData: rad/s (x=pitch, y=roll, z=yaw, right-hand
+    rule, Wii Remote axes) -> ((pitch, roll, yaw) 14-bit values, (slow flags))."""
+    values, slow = [], []
+    for rad in angular_velocity:
+        is_slow = abs(rad) < MP_SLOW_MAX_RAD_PER_SEC
+        v = _lround(rad * (MP_SLOW_SCALE if is_slow else MP_FAST_SCALE))
+        values.append(max(0, min(MP_MAX_VALUE, v + MP_ZERO_VALUE)))
+        slow.append(is_slow)
+    return tuple(values), tuple(slow)
+
+
+MP_DEFAULT_GYRO = ((MP_ZERO_VALUE,) * 3, (True,) * 3)
+
+
+def _set_bit(value, bit, on):
+    return (value | (1 << bit)) if on else (value & ~(1 << bit))
+
+
+def _nunchuk_passthrough(data):
+    """Dolphin's ApplyPassthroughModifications for the Nunchuk (6 bytes, in place)."""
+    b4, b5 = data[4], data[5]
+    b5 = _set_bit(b5, 6, b5 >> 7 & 1)
+    b5 = _set_bit(b5, 7, b4 & 1)
+    b5 = _set_bit(b5, 4, b5 >> 3 & 1)
+    b5 = _set_bit(b5, 3, b5 >> 1 & 1)
+    b5 = _set_bit(b5, 2, b5 & 1)
+    data[5] = b5
+
+
+class MotionPlus:
+    """The MotionPlus inside a Wii Remote Plus: Dolphin's MotionPlus. It sits on the
+    extension port; the Nunchuk plugs into its own port (``self.ext``)."""
+
+    def __init__(self, ext_port):
+        self.ext_port = ext_port      # callable -> the plugged-in extension object, or None
+        self.reset()
+
+    def reset(self):
+        self.reg = bytearray(0x100)
+        self.timer = 0
+        self.reg[MP_REG_ID:MP_REG_ID + 6] = bytes((0x00, 0x00, 0xA6, 0x20, 0x00, 0x05))
+        yaw_scale = MP_CAL_ZERO - MP_CAL_SCALE_OFFSET
+        roll_scale = MP_CAL_ZERO + MP_CAL_SCALE_OFFSET
+        pitch_scale = MP_CAL_ZERO - MP_CAL_SCALE_OFFSET
+
+        def block(degrees):
+            out = bytearray()
+            for v in (MP_CAL_ZERO, MP_CAL_ZERO, MP_CAL_ZERO, yaw_scale, roll_scale, pitch_scale):
+                out += v.to_bytes(2, "big")
+            return out + bytes((degrees // 6,))
+        fast = block(MP_FAST_DEGREES) + bytes((0x0B,))
+        slow = block(MP_SLOW_DEGREES) + bytes((0xE9,))
+        crc = zlib.crc32(slow, zlib.crc32(fast))
+        cal = fast + (crc >> 16).to_bytes(2, "big") + slow + (crc & 0xFFFF).to_bytes(2, "big")
+        self.reg[MP_REG_CAL:MP_REG_CAL + 0x20] = cal
+
+    # -- status
+    def _ext(self):
+        return self.ext_port()
+
+    def status(self):
+        if self.reg[MP_REG_ID + 2] == MP_ACTIVE_ADDR << 1:
+            return "activating" if self.reg[MP_REG_CHALLENGE_STATE] == MP_ACTIVATING else "active"
+        return "deactivating" if self.timer else "inactive"
+
+    def passthrough_mode(self):
+        return self.reg[MP_REG_ID + 4]
+
+    def device_detect(self):
+        st = self.status()
+        if st == "inactive":
+            return self._ext() is not None
+        return st == "active"
+
+    # -- i2c
+    def _raw_read(self, addr, count):
+        return bytes(self.reg[addr:min(0x100, addr + count)])
+
+    def _raw_write(self, addr, data):
+        n = min(len(data), 0x100 - addr)
+        self.reg[addr:addr + n] = data[:n]
+        return n
+
+    def bus_read(self, slave, addr, count):
+        st = self.status()
+        if st == "inactive":
+            if slave != MP_INACTIVE_ADDR:
+                ext = self._ext()
+                return ext.bus_read(slave, addr, count) if ext is not None else None
+            return self._raw_read(addr, count)
+        if st == "active":
+            return self._raw_read(addr, count) if slave == MP_ACTIVE_ADDR else None
+        return None                                  # unresponsive while switching
+
+    def bus_write(self, slave, addr, data):
+        st = self.status()
+        if st == "inactive":
+            if slave != MP_INACTIVE_ADDR:
+                ext = self._ext()
+                return ext.bus_write(slave, addr, data) if ext is not None else 0
+            n = self._raw_write(addr, data)
+            if addr == MP_PASSTHROUGH_OFFSET:
+                self._on_passthrough_write()
+            return n
+        if st != "active" or slave != MP_ACTIVE_ADDR:
+            return 0
+        n = self._raw_write(addr, data)
+        if addr == MP_REG_INIT:
+            # Any write here deactivates the M+ and initializes the plugged-in extension.
+            self._deactivate()
+            ext = self._ext()
+            if ext is not None:
+                ext.bus_write(slave, addr, data)
+        elif addr == MP_REG_CHALLENGE_TYPE:
+            if self.reg[MP_REG_CHALLENGE_STATE] == MP_X_READY:
+                ms = 30 if self.reg[MP_REG_CHALLENGE_TYPE] == 0 else 500
+                self.timer = UPDATE_FREQ * ms // 1000
+                self.reg[MP_REG_CHALLENGE_STATE] = MP_PREPARING_Y
+        elif addr == MP_PASSTHROUGH_OFFSET:
+            self._on_passthrough_write()
+        return n
+
+    def _on_passthrough_write(self):
+        st = self.status()
+        if self.passthrough_mode() in MP_MODES:
+            if st != "active":
+                self._activate()
+        elif st != "inactive":
+            self._deactivate()
+
+    def _activate(self):
+        self.reg[MP_REG_ID + 2] = MP_ACTIVE_ADDR << 1
+        self.reg[0:21] = bytes(21)
+        self.reg[MP_REG_CHALLENGE_STATE] = MP_ACTIVATING
+        self.timer = UPDATE_FREQ * 20 // 1000
+
+    def _deactivate(self):
+        self.reg[MP_REG_ID + 2] = MP_INACTIVE_ADDR << 1
+        self.timer = UPDATE_FREQ * 20 // 1000
+
+    # -- per tick
+    def update(self):
+        if self.timer:
+            self.timer -= 1
+        if not self.timer and self.status() == "activating":
+            self.reg[MP_REG_CHALLENGE_STATE] = MP_PREPARING_X
+            self.timer = UPDATE_FREQ * 500 // 1000
+        if self.status() != "active":
+            return
+        ext = self._ext()
+        connected = ext is not None
+        if connected != bool(self.reg[4] & 0x01):
+            if connected:
+                # The M+ sets up a newly plugged-in extension (no encryption) and copies its ID.
+                ext.bus_write(MP_ACTIVE_ADDR, MP_REG_INIT, bytes((0x55,)))
+                ident = ext.bus_read(MP_ACTIVE_ADDR, MP_REG_ID, 6) or bytes(6)
+                self.reg[MP_REG_EXT_ID_0] = ident[0]
+                self.reg[MP_REG_EXT_ID_4] = ident[4]
+                self.reg[MP_REG_EXT_ID_5] = ident[5]
+                cal = ext.bus_read(MP_ACTIVE_ADDR, MP_REG_CAL, 0x10) or bytes(0x10)
+                self.reg[MP_REG_EXT_CAL:MP_REG_EXT_CAL + 0x10] = cal
+            self.reg[4] = _set_bit(self.reg[4], 0, connected)
+        if self.timer:
+            return
+        state = self.reg[MP_REG_CHALLENGE_STATE]
+        value = None
+        if state == MP_PREPARING_X:
+            value = _MP_MAGIC * _MP_MAGIC % _MP_CERT_N
+            self.reg[MP_REG_CHALLENGE_STATE] = MP_X_READY
+        elif state == MP_PREPARING_Y:
+            if self.reg[MP_REG_CHALLENGE_TYPE] == 0:
+                value = _MP_MAGIC
+            else:
+                value = _MP_MAGIC * _MP_SQRT_V % _MP_CERT_N
+            self.reg[MP_REG_CHALLENGE_STATE] = MP_Y_READY
+        if value is not None:
+            self.reg[MP_REG_CHALLENGE:MP_REG_CHALLENGE + 0x40] = value.to_bytes(0x40, "little")
+
+    def prepare_input(self, gyro):
+        """Fill the 6 data bytes for the next report: gyro, or (in passthrough
+        modes) every other report the Nunchuk's data. gyro = motion_plus_gyro(...)."""
+        if self.status() != "active":
+            return
+        d = bytearray(self.reg[0:6])
+        ext_connected = bool(d[4] & 0x01)
+        is_mp = not (d[5] >> 1 & 1)                 # alternate M+ / extension data
+        if not is_mp:
+            mode = self.passthrough_mode()
+            got = None
+            if mode in (0x05, 0x07):
+                ext = self._ext()
+                got = ext.bus_read(EXTENSION_I2C_ADDR, 0x00, 6) if ext is not None else None
+            if got is not None and len(got) == 6:
+                d = bytearray(got)
+                if mode == 0x05:
+                    _nunchuk_passthrough(d)
+                else:
+                    d[0] = _set_bit(d[0], 0, d[5] & 1)
+                    d[1] = _set_bit(d[1], 0, d[5] >> 1 & 1)
+                d[5] = _set_bit(d[5], 1, False)
+            else:
+                is_mp = True
+        if is_mp:
+            (pitch, roll, yaw), (pitch_slow, roll_slow, yaw_slow) = gyro
+            d[0], d[1], d[2] = yaw & 0xFF, roll & 0xFF, pitch & 0xFF
+            d[3] = (yaw >> 8 & 0x3F) << 2 | int(yaw_slow) << 1 | int(pitch_slow)
+            d[4] = (roll >> 8 & 0x3F) << 2 | int(roll_slow) << 1
+            d[5] = (pitch >> 8 & 0x3F) << 2 | 0x02
+        d[4] = _set_bit(d[4], 0, ext_connected)
+        d[5] = _set_bit(d[5], 0, False)
+        self.reg[0:6] = d
+
+
 # --- the Wii Remote ----------------------------------------------------------
 @dataclass
 class WiimoteState:
@@ -277,6 +527,7 @@ class WiimoteState:
     nunchuk_accel_g: tuple = (0.0, 0.0, 1.0)
     nunchuk_c: bool = False
     nunchuk_z: bool = False
+    gyro_rad: tuple = (0.0, 0.0, 0.0)                 # Wii Remote axes, rad/s (for the MotionPlus)
 
 
 @dataclass
@@ -288,12 +539,14 @@ class _ReadRequest:
 
 
 class WiimoteDevice:
-    def __init__(self, rumble_callback=None):
+    def __init__(self, rumble_callback=None, motion_plus=True):
         self._lock = threading.RLock()
         self._out = []
         self.rumble_callback = rumble_callback
         self.camera = CameraLogic()
         self.nunchuk = Nunchuk()
+        self.has_motion_plus = motion_plus
+        self.motion_plus = MotionPlus(lambda: self.nunchuk if self.nunchuk_attached else None)
         self.reset()
 
     # ----------------------------------------------------------------- state
@@ -313,6 +566,7 @@ class WiimoteDevice:
             self.eeprom = self._default_eeprom()
             self.camera.reset()
             self.nunchuk.reset()
+            self.motion_plus.reset()
 
     @staticmethod
     def _default_eeprom():
@@ -359,8 +613,20 @@ class WiimoteDevice:
     def _send_ack(self, report_id, error):
         self._emit(IN_ACK, self._buttons_bytes() + bytes((report_id, error)))
 
+    def _extension_detect(self):
+        """The extension port's detect pin (Dolphin's ExtensionPort::IsDeviceConnected)."""
+        if self.has_motion_plus:
+            return self.motion_plus.device_detect()
+        return self.nunchuk_attached
+
+    def _port_device(self):
+        """What sits on the extension port: the MotionPlus, or the Nunchuk directly."""
+        if self.has_motion_plus:
+            return self.motion_plus
+        return self.nunchuk if self.nunchuk_attached else None
+
     def _send_status(self):
-        self.status_extension = self.nunchuk_attached
+        self.status_extension = self._extension_detect()
         flags = ((1 if self.status_extension else 0) << 1 | (1 if self.status_speaker else 0) << 2
                  | (1 if self.status_ir else 0) << 3 | (self.status_leds & 0x0F) << 4)
         battery = 0xC0                    # about 3/4 full; battery_low stays clear
@@ -421,7 +687,7 @@ class WiimoteDevice:
             # RPT_SPEAKER_DATA: there is no speaker; the audio is dropped.
 
     def _bus_read(self, slave, addr, count):
-        for dev in (self.camera, self.nunchuk if self.nunchuk_attached else None):
+        for dev in (self.camera, self._port_device()):
             if dev is None:
                 continue
             got = dev.bus_read(slave, addr, count)
@@ -430,7 +696,7 @@ class WiimoteDevice:
         return b""
 
     def _bus_write(self, slave, addr, data):
-        for dev in (self.camera, self.nunchuk if self.nunchuk_attached else None):
+        for dev in (self.camera, self._port_device()):
             if dev is None:
                 continue
             n = dev.bus_write(slave, addr, data)
@@ -521,8 +787,10 @@ class WiimoteDevice:
             if self.nunchuk_attached:
                 self.nunchuk.set_state(state.nunchuk_stick[0], state.nunchuk_stick[1],
                                        state.nunchuk_accel_g, state.nunchuk_c, state.nunchuk_z)
+            if self.has_motion_plus:
+                self.motion_plus.update()
             # Extension plugged in or out: data reporting stops and a status report goes out.
-            if self.nunchuk_attached != self.status_extension:
+            if self._extension_detect() != self.status_extension:
                 self.reporting_mode = REPORT_DISABLED
                 self._send_status()
                 return
@@ -566,6 +834,8 @@ class WiimoteDevice:
                0x3D: (0, 21)}.get(mode)
         if ext:
             off, length = ext
+            if self.has_motion_plus:
+                self.motion_plus.prepare_input(motion_plus_gyro(state.gyro_rad))
             got = self._bus_read(EXTENSION_I2C_ADDR, 0x00, length)
             rpt[off:off + length] = got if len(got) == length else b"\xff" * length
         self._emit(mode, rpt)

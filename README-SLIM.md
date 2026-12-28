@@ -10,7 +10,7 @@ It has:
   - Switch 1, Switch 2 and PS5 use the USBIP driver.
   - Xbox switches to the WinUHid driver automatically. If WinUHid isn't installed, the app offers to install it.
   - Wii is for the Dolphin emulator. The right Joy-Con is the Wii Remote and the left Joy-Con is the Nunchuk. See "Wii mode in Dolphin" below.
-  - Wii Real is also for Dolphin: each player shows up as a **real** Wii Remote with a Nunchuk. See "Wii Real mode in Dolphin" below.
+  - Wii Real is also for Dolphin: each player shows up as a **real** Wii Remote Plus (MotionPlus built in) with a Nunchuk. See "Wii Real mode in Dolphin" below.
   - Mouse turns the gyro into a mouse: ZR is left click, ZL is right click. The stick on the Joy-Con that's moving the mouse is a scroll wheel (up/down and left/right) and doesn't move the pointer. The other buttons keep working as the controller type you were using. Click another mode to leave Mouse mode.
   - **Shortcut:** hold **SL + SR** on the **right** Joy-Con (or **GL + GR** on a Pro Controller 2) for 3 seconds to switch to Mouse mode. The controller plays three strong chirps rising in pitch. Hold them again for 3 seconds to go back to the mode you were in; the chirps fall in pitch.
   - **Joy-Con mouse sensor:** in Mouse mode you can also slide a Joy-Con on a desk like a real mouse (L/R = left click, ZL/ZR = right click). When you lift it, the gyro takes over after 1 second, with a quick buzz. If up/down moves slower than left/right, raise **Sensor up/down speed** in the MOUSE section. **Sensor speed** there speeds up or slows down the sensor only; the gyro's speed doesn't change. The MOUSE section appears only in Mouse mode. The sensor is off in every other mode, so resting a Joy-Con on a table never moves the mouse while you play.
@@ -75,7 +75,9 @@ Wii Real creates a virtual USB Wii Remote for each connected player (right Joy-C
 
 Buttons are the same as Wii mode (A = A, B = ZR, 1/2 = Y/X, -/+/Home, D-pad = left Joy-Con arrows or right stick, Nunchuk C/Z = L/ZL). Tilt, swing and shake are your real Joy-Con motion, so shaking the Nunchuk works too.
 
-Not supported yet: Wii MotionPlus (games that need it, like Skyward Sword, won't start), and the Wii Remote speaker. The pointer assumes the sensor bar is **below** the TV (the Wii's default setting).
+**Wii MotionPlus** is built in, like on a Wii Remote Plus, and uses the right Joy-Con's gyro. Games that need it (Wii Sports Resort, Skyward Sword, Red Steel 2 and others) turn it on by themselves, and games that don't use it just see a normal Wii Remote. If the sword or aim slowly drifts, set the Joy-Con flat on a table and press **Calibrate Gyro**, then recenter in the game.
+
+Not supported yet: the Wii Remote speaker. The pointer assumes the sensor bar is **below** the TV (the Wii's default setting).
 
 ## Updating
 
@@ -92,7 +94,7 @@ This is a modified version of Switch 2 Connect v3.5 by TommyWabg (https://github
 - `src/slim_updater.py` (new): in-app updates from this repo's main branch. When the .exe restarts itself, it starts the new .exe with a clean environment, so the new .exe doesn't look for Python in the old one's deleted unpack folder.
 - `src/dolphin_wii.py` (new): Dolphin Wii Remote + Nunchuk profiles and DSU setup.
 - `src/controller_art.py` (new): smooth Joy-Con 2 pictures drawn in each controller's own colors.
-- `src/wiimote_device.py`, `src/wiimote_crypto_tables.py` (new): the Wii Remote and Nunchuk as seen by a Wii game, ported from Dolphin's emulated Wii Remote (GPL-2.0-or-later).
+- `src/wiimote_device.py`, `src/wiimote_crypto_tables.py` (new): the Wii Remote and Nunchuk as seen by a Wii game, ported from Dolphin's emulated Wii Remote, including its MotionPlus (GPL-2.0-or-later).
 - `src/wiimote_input.py` (new): Joy-Con input to Wii Remote input, including a port of Dolphin's IMU pointer and IR camera projection.
 - `src/virtual_wiimote.py` (new): the virtual USB Wii Remote (WinUHid, 057E:0306) for Wii Real mode.
 - `src/slim.py` also re-attaches `slim.log` after `controller.py` replaces the log handlers, so the windowless .exe keeps a full log. The .exe build leaves out comtypes' test suite.

@@ -314,8 +314,10 @@ class WiimoteInputBuilder:
                                            pro=remote_is_pro, horizontal=horizontal)
             wa = wiimote_accel(accel_g)
             state.accel_g = wa
-            state.camera_points = self.pointer.update(wa, wiimote_gyro_rad(gyro_dps), dt,
-                                                      bool(rbtn & SW["R"]))
+            gyro = wiimote_gyro_rad(gyro_dps)
+            dz = math.radians(GYRO_DEADZONE_DPS)        # Dolphin's IMU gyroscope deadzone
+            state.gyro_rad = tuple(c if abs(c) > dz else 0.0 for c in gyro)
+            state.camera_points = self.pointer.update(wa, gyro, dt, bool(rbtn & SW["R"]))
         state.buttons = b
         if nunchuk is not None:
             state.nunchuk = True

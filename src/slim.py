@@ -136,7 +136,7 @@ discoverer.CHIP_ONLY = True
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.13"
+SLIM_VERSION_NUMBER = "1.14"
 CHIP_NAME = "ESP32-S3 N16R8"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
@@ -162,7 +162,7 @@ MODE_HINTS = {
     "Xbox": "Controllers appear as an Xbox One controller.",
     "Wii": "For Dolphin: right Joy-Con = Wii Remote, left Joy-Con = Nunchuk. "
            "Click Set Up Dolphin once, then load the profile in Dolphin.",
-    "Wii Real": "For Dolphin: each player shows up as a real Wii Remote with a Nunchuk. In Dolphin, "
+    "Wii Real": "For Dolphin: each player shows up as a real Wii Remote Plus (MotionPlus built in) with a Nunchuk. In Dolphin, "
                 "set the Wii Remote to Real Wii Remote and tick Continuous Scanning. R recenters the pointer. "
                 "Hold SL + SR on the left Joy-Con for 3 seconds to unplug or plug in the Nunchuk.",
     "Mouse": "Gyro moves the mouse. ZR = left click, ZL = right click. The stick on the Joy-Con "
