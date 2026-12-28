@@ -1664,7 +1664,7 @@ OPTICAL_GYRO_RELEASE_CALLBACK = None
 #   mouse (optical sensor or gyro) is only a scroll wheel, and the optical
 #   sensor's own up/down stick scroll is off so it doesn't scroll twice.
 MOUSE_SIDE_STICK_SCROLL = False
-# MOUSE_SPEED_SCALE: multiplies pointer speed from the gyro and the optical sensor.
+# MOUSE_SPEED_SCALE: multiplies the optical sensor's pointer speed (not the gyro's).
 MOUSE_SPEED_SCALE = 1.0
 
 
@@ -1752,12 +1752,6 @@ def _collect_interpolation_sources(controller):
                 except Exception:
                     logger.debug("Optical-to-gyro callback failed", exc_info=True)
         controller._optical_gyro_gated = gated
-
-    if MOUSE_SPEED_SCALE != 1.0:
-        gyro_vx *= MOUSE_SPEED_SCALE
-        gyro_vy *= MOUSE_SPEED_SCALE
-        other_vx *= MOUSE_SPEED_SCALE
-        other_vy *= MOUSE_SPEED_SCALE
 
     return (gyro_active, other_active, gyro_vx, gyro_vy,
             other_vx, other_vy, raw_mouse)
@@ -6699,8 +6693,8 @@ class Controller:
                     dy = signed_looping_difference_16bit(self.previous_mouse_state.y, y)
 
                     if dx != 0 or dy != 0:
-                        self.jc_target_vx = dx * float(ir_mouse.get("sensitivity", 4.0)) * 0.009
-                        self.jc_target_vy = dy * float(ir_mouse.get("sensitivity", 4.0)) * 0.009 * IR_MOUSE_Y_SCALE
+                        self.jc_target_vx = dx * float(ir_mouse.get("sensitivity", 4.0)) * 0.009 * MOUSE_SPEED_SCALE
+                        self.jc_target_vy = dy * float(ir_mouse.get("sensitivity", 4.0)) * 0.009 * IR_MOUSE_Y_SCALE * MOUSE_SPEED_SCALE
                     else:
                         self.jc_target_vx = 0.0
                         self.jc_target_vy = 0.0

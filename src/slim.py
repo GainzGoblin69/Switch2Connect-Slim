@@ -116,7 +116,7 @@ discoverer.CHIP_ONLY = True
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.7"
+SLIM_VERSION_NUMBER = "1.8"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
 PLAY_PROFILE = "Slim Play"
@@ -418,7 +418,7 @@ class SlimWindow(ControllerWindow):
         self._mouse_speed_var = tk.DoubleVar(value=self._mouse_speed())
         self._ir_y_var = tk.DoubleVar(value=self._ir_y_scale())
         for label, var, rng, command in (
-                ("Mouse speed", self._mouse_speed_var, MOUSE_SPEED_RANGE, self._on_mouse_speed_changed),
+                ("Sensor speed", self._mouse_speed_var, MOUSE_SPEED_RANGE, self._on_mouse_speed_changed),
                 ("Sensor up/down speed", self._ir_y_var, IR_Y_SCALE_RANGE, self._on_ir_y_changed)):
             srow = tk.Frame(self._mouse_frame, bg=BG)
             srow.pack(fill=tk.X)
@@ -429,8 +429,8 @@ class SlimWindow(ControllerWindow):
                      troughcolor=GRAY, highlightthickness=0, bd=0, activebackground=ACCENT,
                      font=self._font(9)).pack(side=tk.LEFT, padx=(p(10), 0))
         tk.Label(self._mouse_frame,
-                 text="Mouse speed changes the gyro and the Joy-Con sensor together. Raise sensor "
-                      "up/down speed if sliding up/down is slower than left/right. After you lift "
+                 text="These are for sliding a Joy-Con on a desk; gyro speed doesn't change. Raise "
+                      "sensor up/down speed if sliding up/down is slower than left/right. After you lift "
                       "the Joy-Con, the gyro takes over after 1 second, with a quick buzz.",
                  font=self._font(9, bold=False), bg=BG, fg=DIM, anchor=tk.W, justify=tk.LEFT,
                  wraplength=p(600)).pack(fill=tk.X)
