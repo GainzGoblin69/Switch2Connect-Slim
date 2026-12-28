@@ -727,7 +727,7 @@ class SlimWindow(ControllerWindow):
             current = slim_updater.parse_version(SLIM_VERSION_NUMBER)
             if latest and latest[1] > current:
                 self._update_info = latest
-                self._update_label.config(text=f"Version {latest[0].lstrip('vV')} is available.")
+                self._update_label.config(text=f"Version {self._version_text(latest[1])} is available.")
                 self._update_btn.config(text="Update Now", state=tk.NORMAL)
                 if not self._update_bar.winfo_ismapped():
                     self._update_bar.pack(fill=tk.X, pady=(self._px(8), 0), after=self._update_bar.master.winfo_children()[0])
@@ -750,13 +750,13 @@ class SlimWindow(ControllerWindow):
         info = self._update_info
         if not info:
             return
-        tag = info[0]
+        ref = info[0]
         if getattr(sys, "frozen", False):
             # The .exe can't replace itself; send the user to the download page.
-            webbrowser.open(f"{slim_updater.REPO_URL}/releases")
+            webbrowser.open(slim_updater.REPO_URL)
             return
         if not self.ask_centered_yes_no(
-                "Update", f"Update to version {tag.lstrip('vV')} now? The app will restart, "
+                "Update", f"Update to version {self._version_text(info[1])} now? The app will restart, "
                           "and your settings are kept."):
             return
         self._update_btn.config(text="Updating...", state=tk.DISABLED)
@@ -765,7 +765,7 @@ class SlimWindow(ControllerWindow):
 
         def work():
             try:
-                outcome = slim_updater.download_and_install(tag, APP_ROOT)
+                outcome = slim_updater.download_and_install(ref, APP_ROOT)
                 result["outcome"] = outcome
                 if outcome["requirements_changed"]:
                     self._update_status_text = "Installing new libraries..."
@@ -806,6 +806,11 @@ class SlimWindow(ControllerWindow):
         thread = threading.Thread(target=work, name="slim-update", daemon=True)
         thread.start()
         self.root.after(300, poll)
+
+    @staticmethod
+    def _version_text(version):
+        major, minor, patch = version
+        return f"{major}.{minor}" + (f".{patch}" if patch else "")
 
     def _restart_app(self):
         """Start the new version (it waits for this one to close), then quit."""

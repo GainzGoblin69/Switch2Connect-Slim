@@ -63,7 +63,7 @@ Click **Open Log** and send `slim.log`, or copy the text from the console window
 
 ## Updating
 
-Updates come from https://github.com/GainzGoblin69/Switch2Connect-Slim. Each version is a tag (v1.1, v1.2, ...). The updater keeps `config.yaml` and the `.venv` folder. If a new version needs new libraries, it installs them before restarting. The .exe version can't update itself; it opens the download page instead.
+Updates come from the main branch of https://github.com/GainzGoblin69/Switch2Connect-Slim. The `VERSION` file there holds the newest version number. The updater keeps `config.yaml` and the `.venv` folder. If a new version needs new libraries, it installs them before restarting. The .exe version can't update itself; it opens the download page instead.
 
 ## Making an .exe (optional, later)
 
@@ -73,7 +73,7 @@ Once everything works from **RUN SLIM.bat**, double-click **BUILD SLIM EXE.bat**
 
 This is a modified version of Switch 2 Connect v3.5 by TommyWabg (https://github.com/TommyWabg/Switch2Connect), released under GPL-3.0 (see LICENSE.md). Changes:
 - `src/slim.py` (new): the slim window.
-- `src/slim_updater.py` (new): in-app updates from this repo's version tags.
+- `src/slim_updater.py` (new): in-app updates from this repo's main branch.
 - `src/dolphin_wii.py` (new): Dolphin Wii Remote + Nunchuk profiles and DSU setup. It reuses the original engine and hides the original window.
 - `src/discoverer.py`: adds a chip-only option. When the chip isn't available, it waits and looks for the chip again instead of using the PC's Bluetooth.
 - `src/discoverer.py`, `src/controller.py`: PyBluez is now optional, because only the PC-Bluetooth route uses it.

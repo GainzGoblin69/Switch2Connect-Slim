@@ -2,15 +2,14 @@
 # Copyright (C) 2026 GainzGoblin69. Part of a modified version of Switch 2 Connect
 # by TommyWabg. Licensed under the GNU General Public License v3 or later.
 #
-# Versions are git tags (v1.1, v1.2, ...) on the GitHub repo. An update downloads
-# that tag's source zip from GitHub and copies it over the app folder, keeping the
+# The newest version number is the VERSION file on the repo's main branch. An update
+# downloads main's source zip from GitHub and copies it over the app folder, keeping the
 # user's settings (config.yaml) and Python environment (.venv). A file that can't
 # be replaced while the app runs (a loaded driver DLL) is saved next to it as
 # "<name>.slim-new" and swapped in by apply_pending_updates() on the next start,
 # before anything loads it.
 
 import hashlib
-import json
 import logging
 import os
 import shutil
@@ -23,8 +22,9 @@ logger = logging.getLogger("slim.updater")
 
 REPO = "GainzGoblin69/Switch2Connect-Slim"
 REPO_URL = f"https://github.com/{REPO}"
-TAGS_URL = f"https://api.github.com/repos/{REPO}/tags?per_page=100"
-ZIP_URL = "https://api.github.com/repos/{repo}/zipball/{tag}"
+BRANCH = "main"
+VERSION_URL = f"https://api.github.com/repos/{REPO}/contents/VERSION?ref={BRANCH}"
+ZIP_URL = "https://api.github.com/repos/{repo}/zipball/{ref}"
 
 # Never overwritten by an update: the user's own settings and environment.
 KEEP_FILES = {"config.yaml"}
@@ -42,25 +42,22 @@ def parse_version(text):
     return tuple(nums)
 
 
-def _open(url, timeout):
+def _open(url, timeout, accept="application/vnd.github+json"):
     req = urllib.request.Request(url, headers={
         "User-Agent": "Switch2Connect-Slim-Updater",
-        "Accept": "application/vnd.github+json",
+        "Accept": accept,
     })
     return urllib.request.urlopen(req, timeout=timeout, context=ssl.create_default_context())
 
 
 def latest_release(timeout=10):
-    """Return (tag, version_tuple) of the newest version tag, or None if there are none."""
-    with _open(TAGS_URL, timeout) as resp:
-        tags = json.loads(resp.read().decode("utf-8"))
-    best = None
-    for entry in tags if isinstance(tags, list) else []:
-        name = entry.get("name") if isinstance(entry, dict) else None
-        version = parse_version(name)
-        if version and (best is None or version > best[1]):
-            best = (name, version)
-    return best
+    """Return (ref, version_tuple) for the newest version on GitHub, or None."""
+    with _open(VERSION_URL, timeout, accept="application/vnd.github.raw") as resp:
+        text = resp.read().decode("utf-8", errors="replace").strip()
+    version = parse_version(text.splitlines()[0] if text else "")
+    if version is None:
+        return None
+    return (BRANCH, version)
 
 
 def _file_hash(path):
@@ -86,8 +83,8 @@ def _safe_target(app_root, rel):
     return target
 
 
-def download_and_install(tag, app_root, timeout=60):
-    """Download version `tag` and copy it over app_root.
+def download_and_install(ref, app_root, timeout=60):
+    """Download the source at `ref` (a branch) and copy it over app_root.
 
     Returns a dict: {"updated": n, "pending": n, "requirements_changed": bool}.
     """
@@ -97,7 +94,7 @@ def download_and_install(tag, app_root, timeout=60):
     tmp_dir = tempfile.mkdtemp(prefix="s2c_slim_update_")
     try:
         zip_path = os.path.join(tmp_dir, "update.zip")
-        with _open(ZIP_URL.format(repo=REPO, tag=tag), timeout) as resp, open(zip_path, "wb") as out:
+        with _open(ZIP_URL.format(repo=REPO, ref=ref), timeout) as resp, open(zip_path, "wb") as out:
             shutil.copyfileobj(resp, out)
 
         updated = pending = 0
