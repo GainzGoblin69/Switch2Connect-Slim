@@ -1,0 +1,37 @@
+name: Try the app
+on:
+  push:
+    branches: [romm-link]
+jobs:
+  try:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q -r requirements-slim.txt
+      - run: python tests/test_romm_remote.py
+      - name: Start it and ask for modes
+        shell: pwsh
+        run: |
+          $dir = "$env:LOCALAPPDATA\Switch 2 Connect Slim"
+          $p = Start-Process python -ArgumentList "src/slim.py","--background" -PassThru -RedirectStandardError err.txt -RedirectStandardOutput out.txt
+          function Status { if (Test-Path "$dir\romm-status.json") { Get-Content -Raw "$dir\romm-status.json" } }
+          for ($i = 0; $i -lt 60 -and -not (Status); $i++) { Start-Sleep 1 }
+          Write-Host "START $(Status)"
+          Write-Host "HOW $(Get-Content -Raw "$dir\romm-start.json")"
+          function Ask($id, $mode) {
+            Set-Content "$dir\romm-request.json" "{`"id`":`"$id`",`"mode`":`"$mode`",`"pid`":$PID}"
+            Start-Sleep 6
+            Write-Host "ASK $mode -> $(Status)"
+          }
+          Ask a "Xbox"; Ask b "Switch 1"; Ask c "PS5"
+          Remove-Item "$dir\romm-request.json"; Start-Sleep 3
+          Write-Host "DONE $(Status) running=$(-not $p.HasExited)"
+          $s = Status | ConvertFrom-Json
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Get-Content "$dir\slim.log" -Tail 40
+          Get-Content err.txt -Tail 30
+          if (-not $s -or $s.request) { throw "The link didn't work" }
