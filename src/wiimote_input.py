@@ -31,8 +31,12 @@ SW = {
 }
 
 ACCEL_LSB_PER_G = 4096.0
-GYRO_DPS_PER_LSB_JOYCON = 0.0535     # same factors as the app's Cemuhook output
-GYRO_DPS_PER_LSB_PRO = 0.061
+# Nintendo's +-2000 dps gyro scales (the same as the engine's own fusion and PS5 output):
+# Joy-Con 2 = 16.384 LSB per deg/s, Pro Controller 2 = 14.285714. (The Cemuhook output
+# uses 0.0535 on purpose, to make a Switch 2 Joy-Con look like a Switch 1 Joy-Con; a Wii
+# Remote needs the real rotation.)
+GYRO_DPS_PER_LSB_JOYCON = 1.0 / 16.384
+GYRO_DPS_PER_LSB_PRO = 1.0 / 14.285714
 
 # Dolphin's defaults for the IMU pointer (Wii Remote > Motion Input > Point)
 TOTAL_YAW = math.radians(25.0)
@@ -218,6 +222,19 @@ def wiimote_gyro_rad(ds4_gyro_dps):
     return (-pitch * k, -roll * k, -yaw * k)
 
 
+def remote_motion_to_wiimote(motion, pro=False, horizontal=False):
+    """(gyro_raw, accel_raw) of the remote -> (accel in g, gyro in rad/s), Wii Remote axes."""
+    gyro_raw, accel_raw = motion
+    accel_g, gyro_dps = ds4_motion(tuple(accel_raw), tuple(gyro_raw), pro=pro, horizontal=horizontal)
+    return wiimote_accel(accel_g), wiimote_gyro_rad(gyro_dps)
+
+
+def deadzoned(gyro_rad):
+    """Dolphin's IMU gyroscope deadzone."""
+    dz = math.radians(GYRO_DEADZONE_DPS)
+    return tuple(c if abs(c) > dz else 0.0 for c in gyro_rad)
+
+
 @dataclass
 class _Cursor:
     rotation: tuple = Q_IDENTITY
@@ -277,8 +294,11 @@ class WiimoteInputBuilder:
         self.pointer = PointerEmulator()
         self._last_time = None
 
-    def build(self, remote, nunchuk, now, remote_is_pro=False, horizontal=False):
-        """remote/nunchuk: controller objects (or None). now: seconds."""
+    def build(self, remote, nunchuk, now, remote_is_pro=False, horizontal=False,
+              remote_motion=None, nunchuk_motion=None):
+        """remote/nunchuk: controller objects (or None). now: seconds.
+        remote_motion/nunchuk_motion: (gyro_raw, accel_raw) from the motion timeline;
+        if missing, the controller's last packet is used."""
         dt = 0.005 if self._last_time is None else max(0.0, min(0.05, now - self._last_time))
         self._last_time = now
         state = WiimoteState()
@@ -310,13 +330,12 @@ class WiimoteInputBuilder:
                 b |= _sticks_dpad(float(rs[0]), float(rs[1]))
             except (TypeError, ValueError):
                 pass
-            accel_g, gyro_dps = ds4_motion(tuple(data.accelerometer), tuple(data.gyroscope),
-                                           pro=remote_is_pro, horizontal=horizontal)
-            wa = wiimote_accel(accel_g)
+        if remote_motion is None and data is not None:
+            remote_motion = (tuple(data.gyroscope), tuple(data.accelerometer))
+        if remote_motion is not None:
+            wa, gyro = remote_motion_to_wiimote(remote_motion, remote_is_pro, horizontal)
             state.accel_g = wa
-            gyro = wiimote_gyro_rad(gyro_dps)
-            dz = math.radians(GYRO_DEADZONE_DPS)        # Dolphin's IMU gyroscope deadzone
-            state.gyro_rad = tuple(c if abs(c) > dz else 0.0 for c in gyro)
+            state.gyro_rad = deadzoned(gyro)
             state.camera_points = self.pointer.update(wa, gyro, dt, bool(rbtn & SW["R"]))
         state.buttons = b
         if nunchuk is not None:
@@ -328,9 +347,50 @@ class WiimoteInputBuilder:
                     state.nunchuk_stick = (float(ls[0]), float(ls[1]))
                 except (TypeError, ValueError):
                     pass
-                n_accel, _ = ds4_motion(tuple(ndata.accelerometer), tuple(ndata.gyroscope),
+            if nunchuk_motion is None and ndata is not None:
+                nunchuk_motion = (tuple(ndata.gyroscope), tuple(ndata.accelerometer))
+            if nunchuk_motion is not None:
+                n_accel, _ = ds4_motion(tuple(nunchuk_motion[1]), tuple(nunchuk_motion[0]),
                                         horizontal=horizontal, right_joycon=False)
                 state.nunchuk_accel_g = wiimote_accel(n_accel)
             state.nunchuk_c = bool(lbtn & SW["L"])
             state.nunchuk_z = bool(lbtn & SW["ZL"])
         return state
+
+
+class GyroScaleCheck:
+    """Checks the gyro scale against gravity: while the controller turns with no
+    other acceleration, gravity (seen by the accelerometer) must turn by the same
+    angle the gyro reports. ratio() ~ 1.0 means the scale is right."""
+
+    MIN_RATE = math.radians(40)
+    MAX_RATE = math.radians(500)
+
+    def __init__(self):
+        self._prev = None
+        self.num = self.den = 0.0
+        self.count = 0
+
+    def add(self, accel_g, gyro_rad, dt):
+        n = math.sqrt(_v_dot(accel_g, accel_g))
+        prev, self._prev = self._prev, (accel_g, gyro_rad, n)
+        if prev is None or dt <= 0 or not (0.97 < n < 1.03 and 0.97 < prev[2] < 1.03):
+            return
+        rate = math.sqrt(_v_dot(gyro_rad, gyro_rad))
+        if not (self.MIN_RATE < rate < self.MAX_RATE):
+            return
+        g0 = _v_norm(prev[0])
+        g1 = _v_norm(accel_g)
+        w = tuple((a + b) * 0.5 for a, b in zip(prev[1], gyro_rad))
+        # A world-fixed vector seen from the controller turns the other way: dg = g x w dt.
+        u = tuple(c * dt for c in _v_cross(g0, w))
+        dg = tuple(b - a for a, b in zip(g0, g1))
+        self.num += _v_dot(dg, u)
+        self.den += _v_dot(u, u)
+        self.count += 1
+
+    def ratio(self):
+        """(measured / assumed scale, samples used), or (None, n) without enough data."""
+        if self.count < 200 or self.den <= 0:
+            return None, self.count
+        return self.num / self.den, self.count

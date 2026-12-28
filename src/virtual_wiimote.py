@@ -17,17 +17,25 @@ import time
 
 import winuhid_client as wu
 from wiimote_device import WiimoteDevice, hid_report_descriptor
-from wiimote_input import WiimoteInputBuilder
+from wiimote_input import GyroScaleCheck, WiimoteInputBuilder, deadzoned, remote_motion_to_wiimote
+from motion_timeline import MotionHub
 
 logger = logging.getLogger("slim.wiimote")
 
 WIIMOTE_VID = 0x057E
 WIIMOTE_PID = 0x0306
-UPDATE_HZ = 200
-# The Wii adds up MotionPlus samples as if they arrive 200 times a second, so the
-# game must get exactly that many reports: late wakeups are caught up (up to this many).
+UPDATE_HZ = 200            # protocol updates (Dolphin's Wii Remote rate): timers, reads, acks
+DATA_HZ = 1000             # data reports with the newest motion
+# Dolphin's Real Wii Remote mode reads at most one report per update and keeps only
+# the newest; its updates come in bunches. A 1000/s stream of reports, each with the
+# motion at that moment, means every update reads the current motion (the same way
+# Dolphin's own emulated Wii Remote samples its motion input), and a report it skips
+# loses nothing. Late protocol updates are caught up (up to this many) without
+# extra data reports.
 MAX_CATCH_UP_TICKS = 20
 RATE_LOG_SECONDS = 30.0
+# Raw Joy-Con motion for every controller (fed from controller.RAW_IMU_CALLBACK).
+MOTION_HUB = MotionHub()
 
 
 def _set_timer_resolution(on):
@@ -113,6 +121,10 @@ class VirtualWiimote:
 
     def __init__(self, slot, vc, nunchuk_plugged=True):
         self.ticks = 0
+        self.data_reports = 0
+        self._state = None
+        self._remote_info = (None, False, False)
+        self.scale_check = GyroScaleCheck()
         self.slot = slot
         self.vc = vc
         self.nunchuk_plugged = nunchuk_plugged   # False = "unplugged" by the player
@@ -147,20 +159,69 @@ class VirtualWiimote:
         self.model.handle_output(report)
         self._wake.set()
 
-    def _tick(self, tick_time):
+    def _motion(self, controller, now):
+        tl = MOTION_HUB.get(controller)
+        return tl.sample(now) if tl is not None else None
+
+    def _tick(self, tick_time, send_data=True):
         try:
             remote, nunchuk, is_pro, horizontal = self._controllers()
+            self._remote_info = (remote, is_pro, horizontal)
             state = self.builder.build(remote, nunchuk, tick_time, remote_is_pro=is_pro,
-                                       horizontal=horizontal)
-            self.model.update(state)
+                                       horizontal=horizontal,
+                                       remote_motion=self._motion(remote, tick_time),
+                                       nunchuk_motion=self._motion(nunchuk, tick_time))
+            self._state = state
+            if remote is not None:
+                tl = MOTION_HUB.get(remote)
+                point = tl.sample(tick_time, window=0) if tl is not None else None
+                if point is not None:
+                    accel, gyro = remote_motion_to_wiimote(point, is_pro, horizontal)
+                    self.scale_check.add(accel, gyro, 1.0 / UPDATE_HZ)
+            self.model.update(state, send_data=send_data)
+            if send_data:
+                self.data_reports += 1
         except Exception:
             logger.debug("Wii Remote update failed", exc_info=True)
         self.ticks += 1
 
+    def _fast_data(self, now):
+        """A data report with the motion at this moment (between protocol ticks)."""
+        state = self._state
+        remote, is_pro, horizontal = self._remote_info
+        if state is None or remote is None:
+            return
+        motion = self._motion(remote, now)
+        if motion is not None:
+            accel, gyro = remote_motion_to_wiimote(motion, is_pro, horizontal)
+            state.accel_g = accel
+            state.gyro_rad = deadzoned(gyro)
+        if self.model.emit_data(state):
+            self.data_reports += 1
+
+    def _log_rates(self, now, since):
+        span = max(1e-6, now - since)
+        parts = ["%.0f updates/s, %.0f data reports/s" % (self.ticks / span, self.data_reports / span)]
+        remote, nunchuk = self._controllers()[:2]
+        for name, c in (("remote", remote), ("nunchuk", nunchuk)):
+            tl = MOTION_HUB.get(c)
+            if tl is not None:
+                n, gap, unit, failed = tl.take_stats()
+                clock = ("arrival time" if failed or unit is None
+                         else "Joy-Con clock %.3g s/tick" % unit)
+                parts.append("%s motion %.0f/s (max gap %.0f ms, %s)" % (name, n / span, gap * 1000, clock))
+        ratio, used = self.scale_check.ratio()
+        if ratio is not None:
+            parts.append("gyro scale check x%.2f (%d samples)" % (abs(ratio), used))
+        logger.info("Wii Remote %d: %s", self.slot + 1, "; ".join(parts))
+        self.ticks = self.data_reports = 0
+
     def _run(self):
         period = 1.0 / UPDATE_HZ
+        data_period = 1.0 / DATA_HZ
         next_tick = time.perf_counter()
-        rate_since, rate_ticks = next_tick, 0
+        next_data = next_tick + data_period
+        rate_since = next_tick
         while not self._stop.is_set():
             now = time.perf_counter()
             if now >= next_tick:
@@ -168,19 +229,22 @@ class VirtualWiimote:
                 if behind > MAX_CATCH_UP_TICKS:     # a long stall: don't replay it
                     next_tick = now - (MAX_CATCH_UP_TICKS - 1) * period
                     behind = MAX_CATCH_UP_TICKS
-                for _ in range(behind):
-                    # One report per tick, each a 1/200 s step (gyro is a rate, so
-                    # repeating the newest Joy-Con sample keeps the rotation right).
-                    self._tick(next_tick)
+                for i in range(behind):
+                    # Catch-up ticks run the protocol (timers, reads) but only the
+                    # newest one sends a data report, so reports never come in a burst.
+                    self._tick(next_tick if i < behind - 1 else now, send_data=(i == behind - 1))
                     self._submit_reports()
                     next_tick += period
+                next_data = now + data_period
                 self._refresh_rumble(now)
                 if now - rate_since >= RATE_LOG_SECONDS:
-                    logger.info("Wii Remote %d: %.0f updates/s", self.slot + 1,
-                                (self.ticks - rate_ticks) / (now - rate_since))
-                    rate_since, rate_ticks = now, self.ticks
+                    self._log_rates(now, rate_since)
+                    rate_since = now
+            elif now >= next_data:
+                self._fast_data(now)
+                next_data = max(next_data + data_period, now + data_period * 0.5)
             self._submit_reports()
-            self._wake.wait(max(0.0, next_tick - time.perf_counter()))
+            self._wake.wait(max(0.0, min(next_tick, next_data) - time.perf_counter()))
             self._wake.clear()
 
     def _submit_reports(self):
@@ -247,6 +311,11 @@ class WiimoteManager:
     def start(self):
         if not self.active:
             self._fine_timer = _set_timer_resolution(True)
+            try:
+                import controller as controller_module
+                controller_module.RAW_IMU_CALLBACK = MOTION_HUB.on_packet
+            except Exception:
+                logger.debug("raw motion hook unavailable", exc_info=True)
         self.active = True
         self.last_error = None
 
@@ -255,6 +324,13 @@ class WiimoteManager:
         self.active = False
         for slot in list(self.remotes):
             self._remove(slot)
+        if was_active:
+            try:
+                import controller as controller_module
+                if controller_module.RAW_IMU_CALLBACK == MOTION_HUB.on_packet:
+                    controller_module.RAW_IMU_CALLBACK = None
+            except Exception:
+                pass
         if was_active and getattr(self, "_fine_timer", False):
             _set_timer_resolution(False)
             self._fine_timer = False

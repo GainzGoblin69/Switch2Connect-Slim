@@ -1660,6 +1660,9 @@ def _native_rumble_frame(v) -> "VibrationData":
 IR_MOUSE_Y_SCALE = 1.0
 OPTICAL_GYRO_HOLDOFF_SECONDS = 0.0
 OPTICAL_GYRO_RELEASE_CALLBACK = None
+# Switch 2 Connect Slim: called with (controller, inputData) for every input packet,
+# before any gyro processing. Used by the virtual Wii Remote (Wii Real mode).
+RAW_IMU_CALLBACK = None
 # MOUSE_SIDE_STICK_SCROLL: in Mouse mode, the stick on the Joy-Con that moves the
 #   mouse (optical sensor or gyro) is only a scroll wheel, and the optical
 #   sensor's own up/down stick scroll is off so it doesn't scroll twice.
@@ -4483,6 +4486,15 @@ class Controller:
             v2_fusion = None
 
             self.last_input_data = inputData
+
+            # Switch 2 Connect Slim: hand the untouched IMU sample (before the gyro
+            # fusion/compensation below rewrites it) to the virtual Wii Remote.
+            raw_imu_cb = RAW_IMU_CALLBACK
+            if raw_imu_cb is not None:
+                try:
+                    raw_imu_cb(self, inputData)
+                except Exception:
+                    pass
 
             # Reset inactivity timer if there is physical input change
             current_buttons = inputData.buttons & 0x03FFFFFF

@@ -777,7 +777,7 @@ class WiimoteDevice:
         return True
 
     # ---------------------------------------------------------------- update
-    def update(self, state: WiimoteState):
+    def update(self, state: WiimoteState, send_data=True):
         """One 200 Hz tick: like Dolphin's Wiimote::Update."""
         with self._lock:
             self.status_buttons = state.buttons & BUTTON_MASK
@@ -796,7 +796,23 @@ class WiimoteDevice:
                 return
             if self._process_read_request():
                 return
+            if send_data:
+                self._send_data_report(state)
+
+    def emit_data(self, state: WiimoteState):
+        """An extra data report between 200 Hz ticks, with the newest motion.
+
+        Dolphin's Real Wii Remote mode keeps only the newest report at each of its
+        (bunched-up) updates, so a fast stream of reports means every update reads
+        the current motion. Skipped while the protocol needs the reports to itself."""
+        with self._lock:
+            if (self.reporting_mode == REPORT_DISABLED or self.reporting_mode in (0x3E, 0x3F)
+                    or self.read_request.size
+                    or self._extension_detect() != self.status_extension):
+                return False
+            self.status_buttons = state.buttons & BUTTON_MASK
             self._send_data_report(state)
+            return True
 
     def _send_data_report(self, state):
         mode = self.reporting_mode

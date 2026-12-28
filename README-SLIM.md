@@ -77,6 +77,13 @@ Buttons are the same as Wii mode (A = A, B = ZR, 1/2 = Y/X, -/+/Home, D-pad = le
 
 **Wii MotionPlus** is built in, like on a Wii Remote Plus, and uses the right Joy-Con's gyro. Games that need it (Wii Sports Resort, Skyward Sword, Red Steel 2 and others) turn it on by themselves, and games that don't use it just see a normal Wii Remote. If the sword or aim slowly drifts, set the Joy-Con flat on a table and press **Calibrate Gyro**, then recenter in the game.
 
+How the motion gets to the game (so it feels like a real Wii Remote Plus):
+- The motion is the Joy-Con's raw gyro and accelerometer, read straight from each packet, before the app's PC gyro features (fusion, roll compensation, deadzone) change it. The Joy-Con's own timestamps put the samples back in even steps, removing Bluetooth jitter.
+- The gyro uses Nintendo's real scale (the Cemuhook output is 12% lower on purpose, to look like a Switch 1 Joy-Con).
+- Data reports go out 1000 times a second, each with the motion at that moment, averaged over one video frame. Dolphin keeps only the newest report at each of its bunched updates, so this way every update reads the current motion and nothing adds up wrong.
+- For games that don't use the Nunchuk (like Swordplay), unplug it (left SL + SR): then every report carries MotionPlus data instead of every other one.
+- `slim.log` shows the rates every 30 seconds, plus a "gyro scale check" (1.00 = the gyro and gravity agree).
+
 Not supported yet: the Wii Remote speaker. The pointer assumes the sensor bar is **below** the TV (the Wii's default setting).
 
 ## Updating
@@ -97,8 +104,9 @@ This is a modified version of Switch 2 Connect v3.5 by TommyWabg (https://github
 - `src/wiimote_device.py`, `src/wiimote_crypto_tables.py` (new): the Wii Remote and Nunchuk as seen by a Wii game, ported from Dolphin's emulated Wii Remote, including its MotionPlus (GPL-2.0-or-later).
 - `src/wiimote_input.py` (new): Joy-Con input to Wii Remote input, including a port of Dolphin's IMU pointer and IR camera projection.
 - `src/virtual_wiimote.py` (new): the virtual USB Wii Remote (WinUHid, 057E:0306) for Wii Real mode.
+- `src/motion_timeline.py` (new): raw Joy-Con motion history on the Joy-Con's own clock, for Wii Real mode.
 - `src/slim.py` also re-attaches `slim.log` after `controller.py` replaces the log handlers, so the windowless .exe keeps a full log. The .exe build leaves out comtypes' test suite.
-- `src/controller.py`: optional up/down scale for the Joy-Con mouse sensor, an optional scroll-only stick on the Joy-Con moving the mouse, an optional speed multiplier for the mouse sensor, and an optional wait before the gyro takes over the mouse after the Joy-Con is lifted.
+- `src/controller.py`: an optional hook that receives each packet's raw IMU sample before gyro processing, an optional up/down scale for the Joy-Con mouse sensor, an optional scroll-only stick on the Joy-Con moving the mouse, an optional speed multiplier for the mouse sensor, and an optional wait before the gyro takes over the mouse after the Joy-Con is lifted.
 - `src/cemuhook_udp.py`, `src/virtual_controller.py`: motion for Dolphin is sent on each player's slot (player 1 = DSU pad 0), so the Dolphin profiles always match. It reuses the original engine and hides the original window.
 - `src/discoverer.py`: adds a chip-only option. When the chip isn't available, it waits and looks for the chip again instead of using the PC's Bluetooth.
 - `src/discoverer.py`, `src/controller.py`: PyBluez is now optional, because only the PC-Bluetooth route uses it.
