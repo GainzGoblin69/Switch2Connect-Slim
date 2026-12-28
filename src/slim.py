@@ -102,6 +102,7 @@ from PIL import Image, ImageTk
 
 import gui
 import cemuhook_udp
+import controller as controller_module
 import dolphin_wii
 import slim_updater
 import discoverer
@@ -115,7 +116,7 @@ discoverer.CHIP_ONLY = True
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.4"
+SLIM_VERSION_NUMBER = "1.5"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
 PLAY_PROFILE = "Slim Play"
@@ -153,15 +154,29 @@ COMBO_PAIRS = (
     (0x00000020, 0x00000010),  # right Joy-Con: SL_R + SR_R
     (0x02000000, 0x01000000),  # Pro Controller 2: GL + GR
 )
-# Chime played on the controller: three strong buzzes whose pitch rises when
-# Mouse mode turns on and falls when it turns off. HD rumble frequencies are in
-# the app's frequency units (about Hz); amplitudes stay inside the Joy-Con's
-# 1023 total budget.
-CHIME_NOTES_UP = (330, 400, 481)
-CHIME_ON_MS = 120
-CHIME_GAP_MS = 70
-CHIME_LF_AMP = 560
-CHIME_HF_AMP = 460
+# Chirp played on the controller when Mouse mode turns on (pitch rising) or off
+# (falling): three notes, each a short low thump for the "strong" feel followed by
+# a quick high-frequency sweep, which is the part the Joy-Con's actuator makes
+# audible. Frequencies are HD rumble codes (9-bit, higher = higher pitch; the app's
+# own sharp "tick" effect uses up to about 0x1F2). Amplitudes are 10-bit and the
+# two bands together stay inside the Joy-Con's 1023 budget.
+CHIRP_NOTE_BASES_UP = (0x190, 0x1B0, 0x1D0)
+CHIRP_SWEEP_STEP = 0x0A
+CHIRP_SWEEP_STEPS = 4
+CHIRP_SWEEP_SECONDS = 0.025
+CHIRP_THUMP_SECONDS = 0.035
+CHIRP_GAP_SECONDS = 0.06
+CHIRP_THUMP = dict(lf_freq=0x0A0, lf_amp=700, hf_freq=0x1E1, hf_amp=0)
+CHIRP_HF_AMP = 950
+# Quick tick when the gyro takes over the mouse after the Joy-Con is lifted.
+GYRO_TAKEOVER_TICK = dict(lf_freq=0x0C0, lf_amp=250, hf_freq=0x1C8, hf_amp=600)
+GYRO_TAKEOVER_SECONDS = 0.05
+
+# Optical (mouse) sensor: wait this long after the Joy-Con is lifted before the
+# gyro moves the mouse. Up/down speed is a user setting (slider).
+OPTICAL_GYRO_HOLDOFF = 1.0
+IR_Y_SCALE_DEFAULT = 1.5
+IR_Y_SCALE_RANGE = (0.5, 3.0)
 
 BG = gui.background_color
 BLOCK = gui.block_color
@@ -193,6 +208,16 @@ def _clean_profile(profile, mouse, wii=False):
         data = profile.get(cat)
         if not isinstance(data, dict):
             continue
+        # The optical (mouse) sensor works only in Mouse mode, so resting a Joy-Con
+        # on a table never moves the mouse while playing.
+        ir_function = "Default" if mouse else "None"
+        scoped = data.get("in_app_gyro_mode_mappings")
+        for ir in (data.get("joycon_ir_sensor"),
+                   scoped.get("joycon_ir_sensor") if isinstance(scoped, dict) else None):
+            if isinstance(ir, dict):
+                for side in ("left", "right"):
+                    if isinstance(ir.get(side), dict):
+                        ir[side]["function"] = ir_function
         # The defaults put "Change Profile" on the right Joy-Con's SR rail button,
         # which would cycle profiles behind the slim window's back.
         for scope in (data, data.get("in_app_gyro_mode_mappings")):
@@ -219,6 +244,9 @@ class SlimWindow(ControllerWindow):
         self._combo_holds = {}
         self._mode_before_mouse = None
         self.root.after(COMBO_POLL_MS, self._poll_mouse_combo)
+        controller_module.IR_MOUSE_Y_SCALE = self._ir_y_scale()
+        controller_module.OPTICAL_GYRO_HOLDOFF_SECONDS = OPTICAL_GYRO_HOLDOFF
+        controller_module.OPTICAL_GYRO_RELEASE_CALLBACK = self._on_gyro_takeover
 
     def _prepare_profiles(self):
         """Create the two profiles this window uses and start in Play mode."""
@@ -379,6 +407,21 @@ class SlimWindow(ControllerWindow):
         self._calib_label = tk.Label(grow, text="Put the controllers down on a flat surface first.",
                                      font=self._font(9, bold=False), bg=BG, fg=DIM, anchor=tk.W)
         self._calib_label.pack(side=tk.LEFT, padx=(p(10), 0))
+
+        # Mouse (optical sensor)
+        self._section("MOUSE (JOY-CON SENSOR)")
+        mrow = tk.Frame(f, bg=BG)
+        mrow.pack(fill=tk.X)
+        tk.Label(mrow, text="Up/down speed", font=self._font(10), bg=BG, fg=TEXT).pack(side=tk.LEFT)
+        self._ir_y_var = tk.DoubleVar(value=self._ir_y_scale())
+        tk.Scale(mrow, from_=IR_Y_SCALE_RANGE[0], to=IR_Y_SCALE_RANGE[1], resolution=0.1,
+                 orient=tk.HORIZONTAL, variable=self._ir_y_var, command=self._on_ir_y_changed,
+                 length=p(220), bg=BG, fg=TEXT, troughcolor=GRAY, highlightthickness=0, bd=0,
+                 activebackground=ACCENT, font=self._font(9)).pack(side=tk.LEFT, padx=(p(10), 0))
+        tk.Label(f, text="Raise it if up/down moves slower than left/right. After you lift the "
+                         "Joy-Con, the gyro takes over after 1 second, with a quick buzz.",
+                 font=self._font(9, bold=False), bg=BG, fg=DIM, anchor=tk.W, justify=tk.LEFT,
+                 wraplength=p(600)).pack(fill=tk.X)
 
         # Extras
         self._section("OTHER")
@@ -699,29 +742,80 @@ class SlimWindow(ControllerWindow):
         if self._current_mode() == target:
             self._play_chime(vc, rising=(target == "Mouse"))
 
-    def _play_chime(self, vc, rising):
-        """Three strong buzzes on every controller of this player."""
+    def _play_pattern(self, vc, frames):
+        """Play [(VibrationData, seconds), ...] on every controller of this player.
+
+        Runs on the controllers' own event loop, so the timing doesn't depend on
+        the window. Ends with an "off" frame.
+        """
         from controller import VibrationData
         loop = getattr(vc, "loop", None)
         controllers = [c for c in (getattr(vc, "controllers", None) or []) if c is not None]
         if loop is None or not controllers:
             return
-        notes = CHIME_NOTES_UP if rising else tuple(reversed(CHIME_NOTES_UP))
         off = VibrationData(lf_amp=0, hf_amp=0)
 
-        def send(v):
-            for c in controllers:
-                try:
-                    asyncio.run_coroutine_threadsafe(
-                        c.set_vibration(v, v, v, ignore_freq_scaling=True, pair_sustain=False), loop)
-                except Exception:
-                    logger.debug("chime rumble failed", exc_info=True)
+        async def run(c):
+            try:
+                for v, seconds in frames:
+                    await c.set_vibration(v, v, v, ignore_freq_scaling=True, pair_sustain=False)
+                    await asyncio.sleep(seconds)
+            finally:
+                await c.set_vibration(off, off, off, ignore_freq_scaling=True, pair_sustain=False)
 
-        step = CHIME_ON_MS + CHIME_GAP_MS
-        for i, freq in enumerate(notes):
-            on = VibrationData(lf_freq=freq // 2, lf_amp=CHIME_LF_AMP, hf_freq=freq, hf_amp=CHIME_HF_AMP)
-            self.root.after(i * step, lambda v=on: send(v))
-            self.root.after(i * step + CHIME_ON_MS, lambda: send(off))
+        for c in controllers:
+            try:
+                asyncio.run_coroutine_threadsafe(run(c), loop)
+            except Exception:
+                logger.debug("rumble pattern failed", exc_info=True)
+
+    @staticmethod
+    def _chirp_frames(rising):
+        from controller import VibrationData
+        bases = CHIRP_NOTE_BASES_UP if rising else tuple(reversed(CHIRP_NOTE_BASES_UP))
+        step = CHIRP_SWEEP_STEP if rising else -CHIRP_SWEEP_STEP
+        off = VibrationData(lf_amp=0, hf_amp=0)
+        frames = []
+        for base in bases:
+            frames.append((VibrationData(**CHIRP_THUMP), CHIRP_THUMP_SECONDS))
+            start = base if rising else base + CHIRP_SWEEP_STEP * (CHIRP_SWEEP_STEPS - 1)
+            for k in range(CHIRP_SWEEP_STEPS):
+                freq = min(0x1FF, max(0, start + step * k))
+                frames.append((VibrationData(lf_freq=0x0E1, lf_amp=0, hf_freq=freq, hf_amp=CHIRP_HF_AMP),
+                               CHIRP_SWEEP_SECONDS))
+            frames.append((off, CHIRP_GAP_SECONDS))
+        return frames
+
+    def _play_chime(self, vc, rising):
+        """Three strong chirps, rising in pitch (Mouse on) or falling (Mouse off)."""
+        self._play_pattern(vc, self._chirp_frames(rising))
+
+    def _on_gyro_takeover(self, controller):
+        """Called from the mouse thread when the gyro takes over from the optical sensor."""
+        from controller import VibrationData
+        if getattr(CONFIG, "active_profile", "") != MOUSE_PROFILE:
+            return
+        for vc in list(getattr(self, "current_controllers", None) or []):
+            if vc is not None and controller in (getattr(vc, "controllers", None) or []):
+                self._play_pattern(vc, [(VibrationData(**GYRO_TAKEOVER_TICK), GYRO_TAKEOVER_SECONDS)])
+                return
+
+    # --------------------------------------------------------- mouse settings
+    def _ir_y_scale(self):
+        try:
+            value = float(CONFIG.profiles.get(PLAY_PROFILE, {}).get("slim_ir_y_scale", IR_Y_SCALE_DEFAULT))
+        except (TypeError, ValueError):
+            value = IR_Y_SCALE_DEFAULT
+        return min(IR_Y_SCALE_RANGE[1], max(IR_Y_SCALE_RANGE[0], value))
+
+    def _on_ir_y_changed(self, _value=None):
+        value = round(float(self._ir_y_var.get()), 1)
+        controller_module.IR_MOUSE_Y_SCALE = value
+        CONFIG.profiles.setdefault(PLAY_PROFILE, {})["slim_ir_y_scale"] = value
+        # Save once the slider has been still for a moment.
+        if getattr(self, "_ir_save_job", None):
+            self.root.after_cancel(self._ir_save_job)
+        self._ir_save_job = self.root.after(800, CONFIG.save_config)
 
     def _sync_cemuhook(self):
         """The motion server for Dolphin runs only in Wii mode."""

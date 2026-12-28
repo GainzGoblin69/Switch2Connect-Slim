@@ -11,7 +11,8 @@ It has:
   - Xbox switches to the WinUHid driver automatically. If WinUHid isn't installed, the app offers to install it.
   - Wii is for the Dolphin emulator. The right Joy-Con is the Wii Remote and the left Joy-Con is the Nunchuk. See "Wii mode in Dolphin" below.
   - Mouse turns the gyro into a mouse: ZR is left click, ZL is right click, and the right stick also moves the mouse. The other buttons keep working as the controller type you were using. Click another mode to leave Mouse mode.
-  - **Shortcut:** hold **SL + SR** on either Joy-Con (or **GL + GR** on a Pro Controller 2) for 3 seconds to switch to Mouse mode. The controller buzzes three times with a rising tone. Hold them again for 3 seconds to go back to the mode you were in; the tone falls.
+  - **Shortcut:** hold **SL + SR** on either Joy-Con (or **GL + GR** on a Pro Controller 2) for 3 seconds to switch to Mouse mode. The controller plays three strong chirps rising in pitch. Hold them again for 3 seconds to go back to the mode you were in; the chirps fall in pitch.
+  - **Joy-Con mouse sensor:** in Mouse mode you can also slide a Joy-Con on a desk like a real mouse (L/R = left click, ZL/ZR = right click). When you lift it, the gyro takes over after 1 second, with a quick buzz. If up/down moves slower than left/right, raise **Up/down speed** in the MOUSE section. The sensor is off in every other mode, so resting a Joy-Con on a table never moves the mouse while you play.
 - **Calibrate Gyro.** Put the controllers down on a flat surface, click the button, and don't touch them for about 8 seconds.
 - **Check for Updates.** The app also checks by itself when it starts. When a new version is out, click **Update Now**: it downloads the new version, keeps your settings, and restarts.
 - **Chip Firmware...** opens the original firmware install and repair window.
@@ -76,6 +77,7 @@ This is a modified version of Switch 2 Connect v3.5 by TommyWabg (https://github
 - `src/slim.py` (new): the slim window.
 - `src/slim_updater.py` (new): in-app updates from this repo's main branch.
 - `src/dolphin_wii.py` (new): Dolphin Wii Remote + Nunchuk profiles and DSU setup.
+- `src/controller.py`: optional up/down scale for the Joy-Con mouse sensor, and an optional wait before the gyro takes over the mouse after the Joy-Con is lifted.
 - `src/cemuhook_udp.py`, `src/virtual_controller.py`: motion for Dolphin is sent on each player's slot (player 1 = DSU pad 0), so the Dolphin profiles always match. It reuses the original engine and hides the original window.
 - `src/discoverer.py`: adds a chip-only option. When the chip isn't available, it waits and looks for the chip again instead of using the PC's Bluetooth.
 - `src/discoverer.py`, `src/controller.py`: PyBluez is now optional, because only the PC-Bluetooth route uses it.

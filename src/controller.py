@@ -1651,6 +1651,17 @@ def _native_rumble_frame(v) -> "VibrationData":
     )
 
 
+# Slim build settings, set by slim.py (the full app leaves them at these defaults).
+# IR_MOUSE_Y_SCALE: the optical sensor reports fewer counts up/down than left/right,
+#   so up/down movement is multiplied by this.
+# OPTICAL_GYRO_HOLDOFF_SECONDS: gyro mouse stays off while the optical sensor is in
+#   use and for this long after the Joy-Con is lifted (0 = off).
+# OPTICAL_GYRO_RELEASE_CALLBACK(controller): called once when gyro takes over again.
+IR_MOUSE_Y_SCALE = 1.0
+OPTICAL_GYRO_HOLDOFF_SECONDS = 0.0
+OPTICAL_GYRO_RELEASE_CALLBACK = None
+
+
 def _collect_interpolation_sources(controller):
     """Snapshot all mouse producers routed to this controller's output worker.
 
@@ -1696,6 +1707,25 @@ def _collect_interpolation_sources(controller):
             source_raw_mouse = getattr(source, "_raw_mouse", None)
             if source_raw_mouse is not None:
                 raw_mouse = source_raw_mouse
+
+    if OPTICAL_GYRO_HOLDOFF_SECONDS > 0:
+        last_optical = max(
+            (float(getattr(source, "_optical_last_active", 0.0) or 0.0) for source in sources),
+            default=0.0)
+        optical_now = any(getattr(source, "jc_mouse_active", False) for source in sources)
+        gated = last_optical > 0.0 and (
+            optical_now or time.perf_counter() - last_optical < OPTICAL_GYRO_HOLDOFF_SECONDS)
+        if gated:
+            gyro_active = False
+            gyro_vx = gyro_vy = 0.0
+        if getattr(controller, "_optical_gyro_gated", False) and not gated:
+            callback = OPTICAL_GYRO_RELEASE_CALLBACK
+            if callback is not None:
+                try:
+                    callback(controller)
+                except Exception:
+                    logger.debug("Optical-to-gyro callback failed", exc_info=True)
+        controller._optical_gyro_gated = gated
 
     return (gyro_active, other_active, gyro_vx, gyro_vy,
             other_vx, other_vy, raw_mouse)
@@ -6601,6 +6631,7 @@ class Controller:
 
             if ir_active:
                 self.jc_mouse_active = True 
+                self._optical_last_active = time.perf_counter()
                 self._wake_interpolation_output()
                 
                 # Each IR mouse click can be bound to multiple physical inputs.  The
@@ -6637,7 +6668,7 @@ class Controller:
 
                     if dx != 0 or dy != 0:
                         self.jc_target_vx = dx * float(ir_mouse.get("sensitivity", 4.0)) * 0.009
-                        self.jc_target_vy = dy * float(ir_mouse.get("sensitivity", 4.0)) * 0.009
+                        self.jc_target_vy = dy * float(ir_mouse.get("sensitivity", 4.0)) * 0.009 * IR_MOUSE_Y_SCALE
                     else:
                         self.jc_target_vx = 0.0
                         self.jc_target_vy = 0.0
