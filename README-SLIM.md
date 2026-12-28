@@ -78,6 +78,7 @@ This is a modified version of Switch 2 Connect v3.5 by TommyWabg (https://github
 - `src/slim_updater.py` (new): in-app updates from this repo's main branch. When the .exe restarts itself, it starts the new .exe with a clean environment, so the new .exe doesn't look for Python in the old one's deleted unpack folder.
 - `src/dolphin_wii.py` (new): Dolphin Wii Remote + Nunchuk profiles and DSU setup.
 - `src/controller_art.py` (new): smooth Joy-Con 2 pictures drawn in each controller's own colors.
+- `src/slim.py` also re-attaches `slim.log` after `controller.py` replaces the log handlers, so the windowless .exe keeps a full log. The .exe build leaves out comtypes' test suite.
 - `src/controller.py`: optional up/down scale for the Joy-Con mouse sensor, an optional scroll-only stick on the Joy-Con moving the mouse, an optional speed multiplier for the mouse sensor, and an optional wait before the gyro takes over the mouse after the Joy-Con is lifted.
 - `src/cemuhook_udp.py`, `src/virtual_controller.py`: motion for Dolphin is sent on each player's slot (player 1 = DSU pad 0), so the Dolphin profiles always match. It reuses the original engine and hides the original window.
 - `src/discoverer.py`: adds a chip-only option. When the chip isn't available, it waits and looks for the chip again instead of using the PC's Bluetooth.

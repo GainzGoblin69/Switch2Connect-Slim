@@ -111,13 +111,31 @@ from gui import ControllerWindow, CONFIG
 
 logger = logging.getLogger("slim")
 
+
+def _attach_log_file():
+    """Keep writing slim.log after the original engine takes over logging.
+
+    When controller.py loads it removes every log handler and sends all logging
+    through one queue to the console only, so a windowless .exe wrote nothing past
+    startup. Add slim.log's file handler to that queue's listener.
+    """
+    file_handler = next((h for h in _handlers if isinstance(h, logging.handlers.RotatingFileHandler)), None)
+    listener = getattr(controller_module, "_log_listener", None)
+    if file_handler is None or listener is None:
+        return
+    if file_handler not in listener.handlers:
+        listener.handlers = tuple(listener.handlers) + (file_handler,)
+
+
+_attach_log_file()
+
 # Controllers connect only through the chip; never through the PC's Bluetooth.
 discoverer.CHIP_ONLY = True
 # Motion for Dolphin: player 1 is always DSU pad 0, player 2 pad 1, and so on,
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.10"
+SLIM_VERSION_NUMBER = "1.11"
 CHIP_NAME = "ESP32-S3 N16R8"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
@@ -245,6 +263,8 @@ class SlimWindow(ControllerWindow):
         self._slim_frame = None
         self._slim_busy = False
         self._update_info = None
+        logger.info("Switch 2 Connect Slim %s starting (%s)", SLIM_VERSION_NUMBER,
+                    "exe" if getattr(sys, "frozen", False) else "source")
         self._prepare_profiles()
         super().init_interface()
         self._load_slim_images()

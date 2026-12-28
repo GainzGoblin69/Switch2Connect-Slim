@@ -41,6 +41,7 @@ for /d /r src %%p in (__pycache__) do if exist "%%p\" rmdir /S /Q "%%p"
  --hidden-import dualsense_descriptors --hidden-import dualsense_structs --hidden-import dualsense_haptic ^
  --hidden-import dualsense_server_process --hidden-import audio_endpoint_guard ^
  --hidden-import comtypes --hidden-import comtypes.client --hidden-import comtypes.automation ^
+ --exclude-module comtypes.test ^
  --name "Switch2Connect_Slim" --icon="resources/images/icon.ico" src/slim.py
 set "BUILD_EXIT=%ERRORLEVEL%"
 echo.
