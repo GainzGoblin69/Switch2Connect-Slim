@@ -116,7 +116,8 @@ discoverer.CHIP_ONLY = True
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.8"
+SLIM_VERSION_NUMBER = "1.9"
+CHIP_NAME = "ESP32-S3 N16R8"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
 PLAY_PROFILE = "Slim Play"
@@ -386,7 +387,7 @@ class SlimWindow(ControllerWindow):
         self._update_btn = self._button(self._update_bar, "Update Now", self._on_update_now)
         self._update_btn.pack(side=tk.RIGHT)
 
-        self._status_label = tk.Label(f, text="Chip: looking for the ESP32-S3...", font=self._font(10),
+        self._status_label = tk.Label(f, text=f"Looking for the {CHIP_NAME}...", font=self._font(10),
                                       bg=BG, fg=DIM, anchor=tk.W, justify=tk.LEFT)
         self._status_label.pack(fill=tk.X, pady=(p(6), 0))
 
@@ -472,18 +473,18 @@ class SlimWindow(ControllerWindow):
         if label is None:
             return
         if not getattr(self, "esp32s3_detected", False):
-            label.config(text="Chip not found. Plug the chip's OTG port into this PC.", fg=WARN)
+            label.config(text=f"{CHIP_NAME} not found. Plug its OTG port into this PC.", fg=WARN)
             return
         status = getattr(self, "_esp32_last_rendered_status", "") or "Initializing"
         if status == "Ready":
-            label.config(text="Chip: Ready", fg=GOOD)
+            label.config(text=f"{CHIP_NAME}: Ready", fg=GOOD)
         elif status in ("Boot",):
-            label.config(text="Chip is in BOOT mode. Unplug it and plug it back in without holding BOOT.",
+            label.config(text=f"{CHIP_NAME} is in BOOT mode. Unplug it and plug it back in without holding BOOT.",
                          fg=WARN)
         elif status == "Error":
-            label.config(text="Chip firmware needs an update. Click Chip Firmware...", fg="#FF4444")
+            label.config(text=f"{CHIP_NAME} firmware needs an update. Click Chip Firmware...", fg="#FF4444")
         else:
-            label.config(text=f"Chip: {status}...", fg=DIM)
+            label.config(text=f"{CHIP_NAME}: {status}...", fg=DIM)
 
     def update(self, controllers_info):
         super().update(controllers_info)
@@ -506,6 +507,9 @@ class SlimWindow(ControllerWindow):
     def _load_slim_images(self):
         """Controller pictures from the original app, sized for the player cards."""
         self._slim_images = {}
+        self._slim_pil = {}
+        self._tinted_cache = {}
+        self._logged_colors = set()
         files = {
             "pair": "joycon2leftandright.png",
             "left": "joycon2left.png", "right": "joycon2right.png",
@@ -518,26 +522,107 @@ class SlimWindow(ControllerWindow):
                 w, h = img.size
                 scale = gui.scaling_factor * 0.85
                 img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
+                img = img.convert("RGBA")
+                self._slim_pil[key] = img
                 self._slim_images[key] = ImageTk.PhotoImage(img, master=self.root)
             except Exception:
                 logger.warning("Could not load controller picture %s", name, exc_info=True)
 
-    def _image_for(self, vc):
-        imgs = getattr(self, "_slim_images", {})
+    def _image_key_for(self, vc):
+        """Which picture to show, and the controllers it shows (left to right)."""
+        controllers = [c for c in (getattr(vc, "controllers", None) or []) if c is not None]
         try:
             horizontal = getattr(vc, "hold_mode", "Vertical") == "Horizontal"
             if not vc.is_single():
-                return imgs.get("pair")
+                left = next((c for c in controllers if c.is_joycon_left()), None)
+                right = next((c for c in controllers if c.is_joycon_right()), None)
+                return "pair", [left, right]
             if vc.is_single_joycon_right():
-                return imgs.get("right_h" if horizontal else "right")
+                return ("right_h" if horizontal else "right"), controllers[:1]
             if vc.is_single_joycon_left():
-                return imgs.get("left_h" if horizontal else "left")
-            pid = getattr(vc.controllers[0].controller_info, "product_id", 0)
+                return ("left_h" if horizontal else "left"), controllers[:1]
+            pid = getattr(controllers[0].controller_info, "product_id", 0)
             if pid == gui.NSO_GAMECUBE_CONTROLLER_PID:
-                return imgs.get("gc")
+                return "gc", controllers[:1]
         except Exception:
             logger.debug("controller picture choice failed", exc_info=True)
-        return imgs.get("pro")
+        return "pro", controllers[:1]
+
+    def _controller_colors(self, c):
+        """(shell, accent) RGB tuples read from the controller, or None.
+
+        Switch 2 controllers store four colors in their info block. The app's own
+        placeholder for a chip-connected controller puts its accent (cyan) in the
+        third field, so: field 1 = shell, field 3 = accent. All four are logged
+        once per controller so this can be checked.
+        """
+        info = getattr(c, "controller_info", None) if c is not None else None
+        if info is None or not getattr(info, "raw_data", None):
+            return None  # placeholder info: the real colors haven't been read yet
+        fields = []
+        for name in ("color1", "color2", "color3", "color4"):
+            value = getattr(info, name, b"")
+            fields.append(tuple(value[:3]) if isinstance(value, (bytes, bytearray)) and len(value) >= 3 else None)
+        serial = getattr(info, "serial_number", "") or str(id(c))
+        if serial not in self._logged_colors:
+            self._logged_colors.add(serial)
+            logger.info("Controller %s colors: %s", serial.strip("\x00 "),
+                        ", ".join("#%02X%02X%02X" % f if f else "-" for f in fields))
+        if fields[0] is None or fields[2] is None:
+            return None
+        return fields[0], fields[2]
+
+    @staticmethod
+    def _tint(img, shell, accent, x_range=None):
+        """Repaint a controller picture: the dark shell and the colored accents."""
+        out = img.copy()
+        px = out.load()
+        w, h = out.size
+        x0, x1 = x_range if x_range else (0, w)
+        shell_dark = max(shell) < 70
+        for y in range(h):
+            for x in range(x0, x1):
+                r, g, b, a = px[x, y]
+                if a == 0:
+                    continue
+                if max(r, g, b) - min(r, g, b) > 60:          # accent (stick ring, rail)
+                    px[x, y] = (accent[0], accent[1], accent[2], a)
+                elif max(r, g, b) < 70 and not shell_dark:    # shell, unless it's black anyway
+                    px[x, y] = (shell[0], shell[1], shell[2], a)
+        return out
+
+    def _image_for(self, vc):
+        imgs = getattr(self, "_slim_images", {})
+        key, shown = self._image_key_for(vc)
+        base = imgs.get(key) or imgs.get("pro")
+        pil = getattr(self, "_slim_pil", {}).get(key)
+        if pil is None:
+            return base
+        colors = [self._controller_colors(c) for c in shown]
+        if not any(colors):
+            return base
+        cache_key = (key, tuple(colors))
+        cached = self._tinted_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        try:
+            img = pil
+            if key == "pair":
+                mid = img.width // 2
+                if colors[0]:
+                    img = self._tint(img, *colors[0], x_range=(0, mid))
+                if len(colors) > 1 and colors[1]:
+                    img = self._tint(img, *colors[1], x_range=(mid, img.width))
+            elif colors[0]:
+                img = self._tint(img, *colors[0])
+            photo = ImageTk.PhotoImage(img, master=self.root)
+        except Exception:
+            logger.debug("tinting failed", exc_info=True)
+            return base
+        if len(self._tinted_cache) > 64:
+            self._tinted_cache.clear()
+        self._tinted_cache[cache_key] = photo
+        return photo
 
     @staticmethod
     def _battery_text(vc):

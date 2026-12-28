@@ -3,7 +3,7 @@
 A stripped-down window for Switch 2 Connect v3.5. It's for playing with the ESP32-S3 chip only.
 
 It has:
-- **Players P1-P4.** Each connected controller shows its picture and battery, with a Disconnect button.
+- **Players P1-P4.** Each connected controller shows its picture in its own colors (read from the controller) and its battery, with a Disconnect button.
 - **Chip status.** Controllers connect only through the chip. The PC's own Bluetooth is never used, even if it's on.
 - **Connected controllers**, each with a Disconnect button.
 - **Mode:** Switch 1, Switch 2, PS5, Xbox, Wii, or Mouse.
