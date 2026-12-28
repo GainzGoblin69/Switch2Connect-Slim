@@ -27,13 +27,9 @@ jobs:
           function Ask($id, $mode) {
             Set-Content "$dir\romm-request.json" "{`"id`":`"$id`",`"mode`":`"$mode`",`"pid`":$PID}"
             Start-Sleep 6
-            Write-Host "ASK $mode -> $(Status)"
+            $now = Status | ConvertFrom-Json; if ($now.request -eq $id) { $script:asked++ }; Write-Host "ASK $mode -> $(Status)"
           }
           Ask a "Xbox"
-          Get-Content -Raw "$dir\romm-request.json"
-          python -c "import sys; sys.path.insert(0,'src'); import romm_remote; print('ALIVE', romm_remote.process_alive($PID))"
-          python -m pip install -q py-spy
-          py-spy dump --pid $p.Id | Select-Object -First 45
           Ask b "Switch 1"; Ask c "PS5"
           Remove-Item "$dir\romm-request.json"; Start-Sleep 3
           Write-Host "DONE $(Status) running=$(-not $p.HasExited)"
@@ -41,4 +37,5 @@ jobs:
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           Get-Content "$dir\slim.log" -Tail 40
           Get-Content err.txt -Tail 30
-          if (-not $s -or $s.request) { throw "The link didn't work" }
+          Write-Host "CHECK $asked"
+          if (-not $s -or $s.request -or $asked -ne 3) { throw "The link didn't work" }

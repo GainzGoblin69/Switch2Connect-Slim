@@ -284,10 +284,16 @@ class _RommWindow:
         self.w._on_mode_clicked(name)
 
     def missing_driver(self, name):
-        """The driver this mode still needs, so a game's start is never held up by an install question."""
+        """The driver this mode still needs, so a game's start is never held up by an install question.
+
+        These are the same checks the mode buttons make before they ask."""
         if name in romm_remote.USBIP_MODES:
-            return None if gui.get_usbip_status().installed else "USBIP"
-        return None if virtual_wiimote.driver_available() else "WinUHid"
+            status = gui.get_usbip_status()
+            ready = status.installed or (status.unknown and os.path.exists("C:\\Program Files\\USBip\\usbip.exe"))
+            return None if ready else "USBIP"
+        status = gui.get_winuhid_status()
+        ready = status.installed or (status.unknown and gui.verify_winuhid_runtime(attempts=2))
+        return None if ready and virtual_wiimote.driver_available() else "WinUHid"
 
     def remember(self, name):
         play = CONFIG.profiles[PLAY_PROFILE]
