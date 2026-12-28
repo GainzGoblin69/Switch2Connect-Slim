@@ -103,6 +103,7 @@ from PIL import Image, ImageTk
 import gui
 import cemuhook_udp
 import controller as controller_module
+import controller_art
 import dolphin_wii
 import slim_updater
 import discoverer
@@ -116,7 +117,7 @@ discoverer.CHIP_ONLY = True
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.9"
+SLIM_VERSION_NUMBER = "1.10"
 CHIP_NAME = "ESP32-S3 N16R8"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
@@ -594,33 +595,45 @@ class SlimWindow(ControllerWindow):
     def _image_for(self, vc):
         imgs = getattr(self, "_slim_images", {})
         key, shown = self._image_key_for(vc)
+        colors = [self._controller_colors(c) for c in shown]
+        if key in ("pair", "left", "right", "left_h", "right_h"):
+            # Joy-Cons are drawn smooth at the card's size, in their own colors.
+            height = max(40, round(130 * gui.scaling_factor * 0.85))
+            if key == "pair":
+                left_colors, right_colors = colors[0], (colors[1] if len(colors) > 1 else None)
+            elif key.startswith("left"):
+                left_colors, right_colors = colors[0], None
+            else:
+                left_colors, right_colors = None, colors[0]
+            cache_key = (key, height, left_colors, right_colors)
+            cached = self._tinted_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            try:
+                photo = ImageTk.PhotoImage(
+                    controller_art.render(key, height, left_colors, right_colors), master=self.root)
+            except Exception:
+                logger.debug("drawing the Joy-Con picture failed", exc_info=True)
+                return imgs.get(key) or imgs.get("pro")
+            if len(self._tinted_cache) > 64:
+                self._tinted_cache.clear()
+            self._tinted_cache[cache_key] = photo
+            return photo
+        # Pro Controller and GameCube controller: the original pictures, with the
+        # accent color applied.
         base = imgs.get(key) or imgs.get("pro")
         pil = getattr(self, "_slim_pil", {}).get(key)
-        if pil is None:
-            return base
-        colors = [self._controller_colors(c) for c in shown]
-        if not any(colors):
+        if pil is None or not colors or not colors[0]:
             return base
         cache_key = (key, tuple(colors))
         cached = self._tinted_cache.get(cache_key)
         if cached is not None:
             return cached
         try:
-            img = pil
-            if key == "pair":
-                mid = img.width // 2
-                if colors[0]:
-                    img = self._tint(img, *colors[0], x_range=(0, mid))
-                if len(colors) > 1 and colors[1]:
-                    img = self._tint(img, *colors[1], x_range=(mid, img.width))
-            elif colors[0]:
-                img = self._tint(img, *colors[0])
-            photo = ImageTk.PhotoImage(img, master=self.root)
+            photo = ImageTk.PhotoImage(self._tint(pil, *colors[0]), master=self.root)
         except Exception:
             logger.debug("tinting failed", exc_info=True)
             return base
-        if len(self._tinted_cache) > 64:
-            self._tinted_cache.clear()
         self._tinted_cache[cache_key] = photo
         return photo
 
