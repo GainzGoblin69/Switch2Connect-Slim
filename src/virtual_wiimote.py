@@ -24,6 +24,20 @@ logger = logging.getLogger("slim.wiimote")
 WIIMOTE_VID = 0x057E
 WIIMOTE_PID = 0x0306
 UPDATE_HZ = 200
+# The Wii adds up MotionPlus samples as if they arrive 200 times a second, so the
+# game must get exactly that many reports: late wakeups are caught up (up to this many).
+MAX_CATCH_UP_TICKS = 20
+RATE_LOG_SECONDS = 30.0
+
+
+def _set_timer_resolution(on):
+    """Ask Windows for 1 ms timer accuracy (its default rounds waits up to ~15.6 ms)."""
+    try:
+        winmm = ctypes.windll.winmm
+        (winmm.timeBeginPeriod if on else winmm.timeEndPeriod)(1)
+        return True
+    except Exception:
+        return False
 RUMBLE_REFRESH_SECONDS = 0.1
 
 
@@ -98,6 +112,7 @@ class VirtualWiimote:
     """One player's virtual Wii Remote: device, protocol model and 200 Hz loop."""
 
     def __init__(self, slot, vc, nunchuk_plugged=True):
+        self.ticks = 0
         self.slot = slot
         self.vc = vc
         self.nunchuk_plugged = nunchuk_plugged   # False = "unplugged" by the player
@@ -132,26 +147,46 @@ class VirtualWiimote:
         self.model.handle_output(report)
         self._wake.set()
 
+    def _tick(self, tick_time):
+        try:
+            remote, nunchuk, is_pro, horizontal = self._controllers()
+            state = self.builder.build(remote, nunchuk, tick_time, remote_is_pro=is_pro,
+                                       horizontal=horizontal)
+            self.model.update(state)
+        except Exception:
+            logger.debug("Wii Remote update failed", exc_info=True)
+        self.ticks += 1
+
     def _run(self):
         period = 1.0 / UPDATE_HZ
         next_tick = time.perf_counter()
+        rate_since, rate_ticks = next_tick, 0
         while not self._stop.is_set():
             now = time.perf_counter()
             if now >= next_tick:
-                next_tick = max(next_tick + period, now)
-                try:
-                    remote, nunchuk, is_pro, horizontal = self._controllers()
-                    state = self.builder.build(remote, nunchuk, now, remote_is_pro=is_pro,
-                                               horizontal=horizontal)
-                    self.model.update(state)
-                except Exception:
-                    logger.debug("Wii Remote update failed", exc_info=True)
+                behind = int((now - next_tick) / period) + 1
+                if behind > MAX_CATCH_UP_TICKS:     # a long stall: don't replay it
+                    next_tick = now - (MAX_CATCH_UP_TICKS - 1) * period
+                    behind = MAX_CATCH_UP_TICKS
+                for _ in range(behind):
+                    # One report per tick, each a 1/200 s step (gyro is a rate, so
+                    # repeating the newest Joy-Con sample keeps the rotation right).
+                    self._tick(next_tick)
+                    self._submit_reports()
+                    next_tick += period
                 self._refresh_rumble(now)
-            for report in self.model.take_reports():
-                if not self.hid.submit(report):
-                    logger.debug("Submitting Wii Remote report 0x%02X failed", report[0])
+                if now - rate_since >= RATE_LOG_SECONDS:
+                    logger.info("Wii Remote %d: %.0f updates/s", self.slot + 1,
+                                (self.ticks - rate_ticks) / (now - rate_since))
+                    rate_since, rate_ticks = now, self.ticks
+            self._submit_reports()
             self._wake.wait(max(0.0, next_tick - time.perf_counter()))
             self._wake.clear()
+
+    def _submit_reports(self):
+        for report in self.model.take_reports():
+            if not self.hid.submit(report):
+                logger.debug("Submitting Wii Remote report 0x%02X failed", report[0])
 
     # ------------------------------------------------------------------ rumble
     def _on_rumble(self, on):
@@ -210,13 +245,19 @@ class WiimoteManager:
         self.unplugged = set()   # slots whose Nunchuk the player unplugged
 
     def start(self):
+        if not self.active:
+            self._fine_timer = _set_timer_resolution(True)
         self.active = True
         self.last_error = None
 
     def stop(self):
+        was_active = self.active
         self.active = False
         for slot in list(self.remotes):
             self._remove(slot)
+        if was_active and getattr(self, "_fine_timer", False):
+            _set_timer_resolution(False)
+            self._fine_timer = False
 
     def sync(self, controllers):
         """controllers: the app's player list (index = player slot)."""
