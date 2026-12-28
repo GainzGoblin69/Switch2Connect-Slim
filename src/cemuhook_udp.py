@@ -200,12 +200,16 @@ class CemuHookUDPServer:
                 self.clients[addr] = ClientRequestTimes()
             self.clients[addr].request_pad_info(reg_flags, id_to_reg, mac_to_reg)
 
-    def report_controller_data(self, model: int, mac_address: bytes, battery_level: int, input_data, ds4_accel, ds4_gyro):
+    def report_controller_data(self, model: int, mac_address: bytes, battery_level: int, input_data, ds4_accel, ds4_gyro, pad_id=None):
         if not self.running:
             return
             
+        # Slim build: the caller can fix the pad slot (player 1 = pad 0, ...), so
+        # emulator profiles always find each player in the same place.
+        if pad_id is not None:
+            pass
         # Get or assign a persistent pad_id based on MAC address
-        if mac_address in self.mac_to_pad_id:
+        elif mac_address in self.mac_to_pad_id:
             pad_id = self.mac_to_pad_id[mac_address]
         else:
             used_pads = set(self.mac_to_pad_id.values())
@@ -398,4 +402,7 @@ class CemuHookUDPServer:
             self._send_packet(addr, output)
 
 # Global Instance
+# Slim build: when True, each controller's motion uses its player slot as the DSU pad.
+PAD_BY_PLAYER_SLOT = False
+
 cemuhook_server = CemuHookUDPServer()

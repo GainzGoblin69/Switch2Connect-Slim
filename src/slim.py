@@ -99,6 +99,7 @@ import tkinter as tk
 from PIL import Image, ImageTk
 
 import gui
+import cemuhook_udp
 import dolphin_wii
 import slim_updater
 import discoverer
@@ -108,8 +109,11 @@ logger = logging.getLogger("slim")
 
 # Controllers connect only through the chip; never through the PC's Bluetooth.
 discoverer.CHIP_ONLY = True
+# Motion for Dolphin: player 1 is always DSU pad 0, player 2 pad 1, and so on,
+# matching the "Switch2Connect Wii P1-P4" profiles.
+cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.1"
+SLIM_VERSION_NUMBER = "1.2"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
 PLAY_PROFILE = "Slim Play"

@@ -74,7 +74,8 @@ Once everything works from **RUN SLIM.bat**, double-click **BUILD SLIM EXE.bat**
 This is a modified version of Switch 2 Connect v3.5 by TommyWabg (https://github.com/TommyWabg/Switch2Connect), released under GPL-3.0 (see LICENSE.md). Changes:
 - `src/slim.py` (new): the slim window.
 - `src/slim_updater.py` (new): in-app updates from this repo's main branch.
-- `src/dolphin_wii.py` (new): Dolphin Wii Remote + Nunchuk profiles and DSU setup. It reuses the original engine and hides the original window.
+- `src/dolphin_wii.py` (new): Dolphin Wii Remote + Nunchuk profiles and DSU setup.
+- `src/cemuhook_udp.py`, `src/virtual_controller.py`: motion for Dolphin is sent on each player's slot (player 1 = DSU pad 0), so the Dolphin profiles always match. It reuses the original engine and hides the original window.
 - `src/discoverer.py`: adds a chip-only option. When the chip isn't available, it waits and looks for the chip again instead of using the PC's Bluetooth.
 - `src/discoverer.py`, `src/controller.py`: PyBluez is now optional, because only the PC-Bluetooth route uses it.
 - New files: `requirements-slim.txt`, `SETUP SLIM.bat`, `RUN SLIM.bat`, `BUILD SLIM EXE.bat` and this README.

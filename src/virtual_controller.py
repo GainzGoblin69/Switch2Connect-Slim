@@ -3175,8 +3175,17 @@ class VirtualController:
                         ds4_gyro = (emu_gyro[0], emu_gyro[2], -emu_gyro[1])
                         ds4_accel = (emu_accel[0], emu_accel[2], -emu_accel[1])
 
+                        pad_override = None
+                        if getattr(cemuhook_udp, "PAD_BY_PLAYER_SLOT", False):
+                            try:
+                                slot = VIRTUAL_CONTROLLERS.index(self)
+                                if slot < 4:
+                                    pad_override = slot
+                            except ValueError:
+                                pass
                         cemuhook_udp.cemuhook_server.report_controller_data(
-                            model, mac_bytes, 4, inputData, ds4_accel, ds4_gyro)
+                            model, mac_bytes, 4, inputData, ds4_accel, ds4_gyro,
+                            pad_id=pad_override)
                 
                 # Zero out gyro/accel so the virtual controller driver gets no gyro
                 inputData.gyroscope = (0.0, 0.0, 0.0)
