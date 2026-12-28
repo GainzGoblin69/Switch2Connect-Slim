@@ -38,6 +38,47 @@ RATE_LOG_SECONDS = 30.0
 MOTION_HUB = MotionHub()
 
 
+class _HighResSleeper:
+    """Windows 10+ high-resolution waitable timer: sleeps of well under 1 ms."""
+
+    def __init__(self):
+        self.handle = None
+        try:
+            k32 = ctypes.windll.kernel32
+            k32.CreateWaitableTimerExW.restype = ctypes.c_void_p
+            k32.CreateWaitableTimerExW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p,
+                                                   ctypes.c_uint32, ctypes.c_uint32)
+            k32.SetWaitableTimer.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_longlong),
+                                             ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p,
+                                             ctypes.c_int)
+            k32.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+            k32.CloseHandle.argtypes = (ctypes.c_void_p,)
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS = 0x2, 0x1F0003
+            h = k32.CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                           TIMER_ALL_ACCESS)
+            if h:
+                self.k32, self.handle = k32, h
+        except Exception:
+            self.handle = None
+
+    def sleep(self, seconds):
+        if self.handle is None:
+            return False
+        due = ctypes.c_longlong(-max(1, int(seconds * 1e7)))    # relative, 100 ns units
+        if not self.k32.SetWaitableTimer(self.handle, ctypes.byref(due), 0, None, None, 0):
+            return False
+        self.k32.WaitForSingleObject(self.handle, 0xFFFFFFFF)
+        return True
+
+    def close(self):
+        if self.handle is not None:
+            try:
+                self.k32.CloseHandle(self.handle)
+            except Exception:
+                pass
+            self.handle = None
+
+
 def _set_timer_resolution(on):
     """Ask Windows for 1 ms timer accuracy (its default rounds waits up to ~15.6 ms)."""
     try:
@@ -125,6 +166,7 @@ class VirtualWiimote:
         self._state = None
         self._remote_info = (None, False, False)
         self.scale_check = GyroScaleCheck()
+        self._sleeper = _HighResSleeper()
         self.slot = slot
         self.vc = vc
         self.nunchuk_plugged = nunchuk_plugged   # False = "unplugged" by the player
@@ -206,13 +248,19 @@ class VirtualWiimote:
         for name, c in (("remote", remote), ("nunchuk", nunchuk)):
             tl = MOTION_HUB.get(c)
             if tl is not None:
-                n, gap, unit, failed = tl.take_stats()
-                clock = ("arrival time" if failed or unit is None
-                         else "Joy-Con clock %.3g s/tick" % unit)
+                n, gap, unit, problem = tl.take_stats()
+                if problem:
+                    clock = "arrival time (Joy-Con clock %s)" % problem
+                elif unit is None:
+                    clock = "arrival time (learning the Joy-Con clock)"
+                else:
+                    clock = "Joy-Con clock %.3g s/tick" % unit
                 parts.append("%s motion %.0f/s (max gap %.0f ms, %s)" % (name, n / span, gap * 1000, clock))
         ratio, used = self.scale_check.ratio()
+        window, wused = self.scale_check.take_window()
         if ratio is not None:
-            parts.append("gyro scale check x%.2f (%d samples)" % (abs(ratio), used))
+            parts.append("gyro scale check x%.2f overall (%d samples)%s" % (
+                abs(ratio), used, ", x%.2f last 30 s" % abs(window) if window is not None else ""))
         logger.info("Wii Remote %d: %s", self.slot + 1, "; ".join(parts))
         self.ticks = self.data_reports = 0
 
@@ -244,8 +292,13 @@ class VirtualWiimote:
                 self._fast_data(now)
                 next_data = max(next_data + data_period, now + data_period * 0.5)
             self._submit_reports()
-            self._wake.wait(max(0.0, min(next_tick, next_data) - time.perf_counter()))
-            self._wake.clear()
+            wait = max(0.0, min(next_tick, next_data) - time.perf_counter())
+            if self._wake.is_set():
+                self._wake.clear()
+            elif not (wait < 0.002 and self._sleeper.sleep(wait)):
+                self._wake.wait(wait)
+                self._wake.clear()
+        self._sleeper.close()
 
     def _submit_reports(self):
         for report in self.model.take_reports():

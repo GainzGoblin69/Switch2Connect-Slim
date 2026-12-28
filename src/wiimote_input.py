@@ -370,6 +370,8 @@ class GyroScaleCheck:
         self._prev = None
         self.num = self.den = 0.0
         self.count = 0
+        self.w_num = self.w_den = 0.0
+        self.w_count = 0
 
     def add(self, accel_g, gyro_rad, dt):
         n = math.sqrt(_v_dot(accel_g, accel_g))
@@ -388,6 +390,16 @@ class GyroScaleCheck:
         self.num += _v_dot(dg, u)
         self.den += _v_dot(u, u)
         self.count += 1
+        self.w_num += _v_dot(dg, u)
+        self.w_den += _v_dot(u, u)
+        self.w_count += 1
+
+    def take_window(self):
+        """Like ratio(), for the samples since the last call."""
+        r = (self.w_num / self.w_den, self.w_count) if self.w_count >= 100 and self.w_den > 0 else (None, self.w_count)
+        self.w_num = self.w_den = 0.0
+        self.w_count = 0
+        return r
 
     def ratio(self):
         """(measured / assumed scale, samples used), or (None, n) without enough data."""

@@ -28,6 +28,9 @@ HISTORY_SECONDS = 0.5
 KNOWN_UNITS = (1e-6, 1e-5, 1e-4, 1e-3, 1.0 / 32768, 1.0 / 48000)
 UNIT_LEARN_SECONDS = 1.0
 OFFSET_LEAK_PER_SECOND = 0.0005   # lets the clock offset follow slow drift
+# A timestamp that doesn't move forward (a repeated packet, a hiccup) is skipped;
+# only if this many of the last 200 packets are bad is the Joy-Con clock given up.
+MAX_BAD_STEPS = 20
 
 
 def _lerp(a, b, f):
@@ -52,6 +55,9 @@ class _ClockMap:
         self._dev_unwrapped = 0
         self._last_host = None
         self.failed = False
+        self.reason = None
+        self._recent = deque(maxlen=200)    # True = bad step
+        self._pending = None
 
     def map(self, host, dev):
         if self.failed or dev is None:
@@ -61,9 +67,24 @@ class _ClockMap:
             self._dev_unwrapped = dev
         else:
             step = (dev - self._last_dev) & 0xFFFFFFFF
-            if step == 0 or step > 0x80000000:        # not moving forward: unusable
-                self._bad()
-                return host
+            limit = 0x80000000 if self.unit is None else max(1, int(0.5 / self.unit))
+            if step == 0 or step > limit:
+                # Not moving forward, or a jump of over half a second. A real pause is
+                # followed once the next stamp carries on from it; anything else is skipped.
+                pending, self._pending = self._pending, dev
+                if pending is not None and step != 0 and 0 < ((dev - pending) & 0xFFFFFFFF) <= limit:
+                    self._last_dev = dev
+                    self._dev_unwrapped += step
+                    self.offset = None                 # re-anchor to the PC clock
+                    self._pending = None
+                    self._recent.append(False)
+                    return None
+                self._recent.append(True)
+                if sum(self._recent) > MAX_BAD_STEPS:
+                    self._bad("repeated" if step == 0 else "jumping")
+                return None
+            self._pending = None
+            self._recent.append(False)
             self._dev_unwrapped += step
         self._last_dev = dev
         if self._first is None:
@@ -80,7 +101,7 @@ class _ClockMap:
             elif 0 < measured < 1:
                 self.unit = measured
             else:
-                self._bad()
+                self._bad("unknown unit")
                 return host
         mapped = self._dev_unwrapped * self.unit
         if self.offset is None:
@@ -94,8 +115,9 @@ class _ClockMap:
         self._last_host = host
         return mapped + self.offset
 
-    def _bad(self):
+    def _bad(self, reason):
         self.failed = True
+        self.reason = reason
 
 
 class MotionTimeline:
@@ -117,6 +139,9 @@ class MotionTimeline:
             self._last_arrival = host
             had_unit = self.clock.unit is not None
             t = self.clock.map(host, dev_time)
+            if t is None:            # a repeated packet or a clock jump: drop this one sample
+                self.received += 1
+                return
             if not had_unit and self.clock.unit is not None:
                 self._samples.clear()          # switching from arrival times to Joy-Con times
             if self._samples and t <= self._samples[-1][0]:
@@ -175,7 +200,8 @@ class MotionTimeline:
 
     def take_stats(self):
         with self._lock:
-            stats = (self.received, self.max_gap, self.clock.unit, self.clock.failed)
+            stats = (self.received, self.max_gap, self.clock.unit,
+                     self.clock.reason if self.clock.failed else None)
             self.received, self.max_gap = 0, 0.0
         return stats
 
