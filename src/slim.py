@@ -104,6 +104,7 @@ import gui
 import cemuhook_udp
 import controller as controller_module
 import controller_art
+import virtual_wiimote
 import dolphin_wii
 import slim_updater
 import discoverer
@@ -135,13 +136,14 @@ discoverer.CHIP_ONLY = True
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.11"
+SLIM_VERSION_NUMBER = "1.12"
 CHIP_NAME = "ESP32-S3 N16R8"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
 PLAY_PROFILE = "Slim Play"
 MOUSE_PROFILE = "Slim Mouse"
 WII_PROFILE = "Slim Wii"
+WII_REAL_PROFILE = "Slim Wii Real"
 # Wii mode: Xbox buttons for Dolphin, plus right Joy-Con motion over Cemuhook/DSU.
 WII_DRIVER = ("WinUHid", "Xbox One")
 
@@ -152,7 +154,7 @@ GAME_MODES = {
     "PS5": ("USBIP", "PS5"),
     "Xbox": ("WinUHid", "Xbox One"),
 }
-MODE_ORDER = ["Switch 1", "Switch 2", "PS5", "Xbox", "Wii", "Mouse"]
+MODE_ORDER = ["Switch 1", "Switch 2", "PS5", "Xbox", "Wii", "Wii Real", "Mouse"]
 MODE_HINTS = {
     "Switch 1": "Joy-Cons and Pro Controller appear as Switch 1 controllers (for emulators).",
     "Switch 2": "Controllers appear as a Switch 2 Pro Controller (for emulators).",
@@ -160,6 +162,8 @@ MODE_HINTS = {
     "Xbox": "Controllers appear as an Xbox One controller.",
     "Wii": "For Dolphin: right Joy-Con = Wii Remote, left Joy-Con = Nunchuk. "
            "Click Set Up Dolphin once, then load the profile in Dolphin.",
+    "Wii Real": "For Dolphin: each player shows up as a real Wii Remote with a Nunchuk. In Dolphin, "
+                "set the Wii Remote to Real Wii Remote and tick Continuous Scanning. R recenters the pointer.",
     "Mouse": "Gyro moves the mouse. ZR = left click, ZL = right click. The stick on the Joy-Con "
              "moving the mouse scrolls (up/down/left/right). "
              "Hold SL + SR for 3 seconds to go back.",
@@ -286,7 +290,7 @@ class SlimWindow(ControllerWindow):
     def _prepare_profiles(self):
         """Create the two profiles this window uses and start in Play mode."""
         for name, mouse, wii in ((PLAY_PROFILE, False, False), (MOUSE_PROFILE, True, False),
-                                 (WII_PROFILE, False, True)):
+                                 (WII_PROFILE, False, True), (WII_REAL_PROFILE, False, False)):
             if name not in CONFIG.profiles:
                 prof = CONFIG.get_default_profile_dict()
                 prof["driver_type"] = "USBIP"
@@ -304,6 +308,11 @@ class SlimWindow(ControllerWindow):
         if play.get("slim_start_in_wii"):
             start_profile = WII_PROFILE
             driver, emu = WII_DRIVER
+        elif play.get("slim_start_mode") == "Wii Real":
+            # Wii Real keeps the Play mode's virtual controller; only Wii Remotes are added.
+            start_profile = WII_REAL_PROFILE
+            real = CONFIG.profiles[WII_REAL_PROFILE]
+            real["driver_type"], real["simulation_mode"] = driver, emu
         CONFIG.active_profile = start_profile
         CONFIG.driver_type = driver
         CONFIG.preferred_driver_type = driver
@@ -511,6 +520,7 @@ class SlimWindow(ControllerWindow):
         super().update(controllers_info)
         self._hide_original()
         self._render_controllers()
+        self._sync_wiimotes()
 
     def _slim_tick(self):
         """Once a second: keep the original window hidden and the status current."""
@@ -520,6 +530,7 @@ class SlimWindow(ControllerWindow):
             self._hide_original()
             self._refresh_status()
             self._refresh_mode_buttons()
+            self._sync_wiimotes()
         except Exception:
             logger.debug("slim tick failed", exc_info=True)
         self.root.after(1000, self._slim_tick)
@@ -730,6 +741,8 @@ class SlimWindow(ControllerWindow):
             return "Mouse"
         if active == WII_PROFILE:
             return "Wii"
+        if active == WII_REAL_PROFILE:
+            return "Wii Real"
         current = (getattr(CONFIG, "driver_type", ""), getattr(CONFIG, "simulation_mode", ""))
         for name, pair in GAME_MODES.items():
             if pair == current:
@@ -753,6 +766,9 @@ class SlimWindow(ControllerWindow):
             hint = MODE_HINTS.get(current, "")
             hint = (hint + "\n" if hint else "") + \
                 "Tip: hold SL + SR on a Joy-Con for 3 seconds to switch to Mouse mode and back."
+        manager = getattr(self, "_wiimotes", None)
+        if current == "Wii Real" and manager is not None and manager.last_error:
+            hint = "Couldn't create a virtual Wii Remote: " + manager.last_error
         if self._slim_busy:
             hint = "Switching mode..."
         self._mode_hint.config(text=hint)
@@ -778,6 +794,8 @@ class SlimWindow(ControllerWindow):
                 self._enter_mouse_mode()
             elif name == "Wii":
                 self._enter_wii_mode()
+            elif name == "Wii Real":
+                self._enter_wii_real_mode()
             else:
                 self._enter_game_mode(*GAME_MODES[name])
         except Exception:
@@ -794,6 +812,7 @@ class SlimWindow(ControllerWindow):
         play = CONFIG.profiles[PLAY_PROFILE]
         play["driver_type"], play["simulation_mode"] = driver, emu
         play["slim_start_in_wii"] = False
+        play["slim_start_mode"] = None
         if CONFIG.active_profile != PLAY_PROFILE:
             # Leaving Mouse or Wii mode. Point Mouse at the current driver so the
             # virtual controller is reused, then switch back to Play.
@@ -813,6 +832,24 @@ class SlimWindow(ControllerWindow):
         self.switch_to_profile(WII_PROFILE)
         if CONFIG.active_profile == WII_PROFILE:
             CONFIG.profiles[PLAY_PROFILE]["slim_start_in_wii"] = True
+            CONFIG.profiles[PLAY_PROFILE]["slim_start_mode"] = None
+
+    def _enter_wii_real_mode(self):
+        # Keeps the current virtual controller (nothing is recreated) and adds a
+        # virtual Wii Remote per player; see _sync_cemuhook.
+        if not virtual_wiimote.driver_available():
+            self.show_centered_message(
+                "Wii Real", "Wii Real needs the WinUHid driver. Click Xbox once to install it, "
+                            "then try Wii Real again.")
+            return
+        real = CONFIG.profiles[WII_REAL_PROFILE]
+        real["driver_type"] = getattr(CONFIG, "driver_type", "USBIP")
+        real["simulation_mode"] = getattr(CONFIG, "simulation_mode", "PS5")
+        self.switch_to_profile(WII_REAL_PROFILE)
+        if CONFIG.active_profile == WII_REAL_PROFILE:
+            play = CONFIG.profiles[PLAY_PROFILE]
+            play["slim_start_mode"] = "Wii Real"
+            play["slim_start_in_wii"] = False
 
     def _enter_mouse_mode(self):
         # Mouse mode keeps the current driver and controller type, so nothing is
@@ -827,7 +864,7 @@ class SlimWindow(ControllerWindow):
         did not happen. Store what is actually running instead."""
         actual = (getattr(CONFIG, "driver_type", "USBIP"), getattr(CONFIG, "simulation_mode", "PS5"))
         active = getattr(CONFIG, "active_profile", PLAY_PROFILE)
-        if active in (PLAY_PROFILE, MOUSE_PROFILE):
+        if active in (PLAY_PROFILE, MOUSE_PROFILE, WII_REAL_PROFILE):
             prof = CONFIG.profiles[active]
             prof["driver_type"], prof["simulation_mode"] = actual
         elif active == WII_PROFILE and actual != WII_DRIVER:
@@ -838,6 +875,28 @@ class SlimWindow(ControllerWindow):
             CONFIG.save_config()
         except Exception:
             logger.debug("save failed", exc_info=True)
+
+    def _sync_wiimotes(self):
+        manager = getattr(self, "_wiimotes", None)
+        if manager is None:
+            manager = self._wiimotes = virtual_wiimote.WiimoteManager()
+        try:
+            if getattr(CONFIG, "active_profile", "") == WII_REAL_PROFILE:
+                manager.start()
+                manager.sync(getattr(self, "current_controllers", None) or [])
+            elif manager.active:
+                manager.stop()
+        except Exception:
+            logger.exception("Virtual Wii Remote update failed")
+
+    def on_quit(self, *args, **kwargs):
+        manager = getattr(self, "_wiimotes", None)
+        if manager is not None:
+            try:
+                manager.stop()
+            except Exception:
+                logger.exception("Removing the virtual Wii Remotes failed")
+        return super().on_quit(*args, **kwargs)
 
     # ------------------------------------------------------ mouse mode combo
     @staticmethod
@@ -881,7 +940,8 @@ class SlimWindow(ControllerWindow):
             target = self._mode_before_mouse
             if target not in MODE_ORDER or target == "Mouse":
                 play = CONFIG.profiles.get(PLAY_PROFILE, {})
-                target = "Wii" if play.get("slim_start_in_wii") else {
+                target = "Wii" if play.get("slim_start_in_wii") else "Wii Real" if play.get(
+                    "slim_start_mode") == "Wii Real" else {
                     v: k for k, v in GAME_MODES.items()}.get(
                     (play.get("driver_type"), play.get("simulation_mode")), "PS5")
         else:
@@ -984,9 +1044,10 @@ class SlimWindow(ControllerWindow):
 
     def _sync_cemuhook(self):
         """The motion server for Dolphin runs only in Wii mode; the mouse-side
-        stick scrolls only in Mouse mode."""
+        stick scrolls only in Mouse mode; virtual Wii Remotes exist only in Wii Real."""
         controller_module.MOUSE_SIDE_STICK_SCROLL = (
             getattr(CONFIG, "active_profile", "") == MOUSE_PROFILE)
+        self._sync_wiimotes()
         try:
             if getattr(CONFIG, "active_profile", "") == WII_PROFILE:
                 gui.cemuhook_server.start()

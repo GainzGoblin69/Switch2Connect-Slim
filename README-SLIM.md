@@ -6,10 +6,11 @@ It has:
 - **Players P1-P4.** Each connected controller shows its picture in its own colors (read from the controller) and its battery, with a Disconnect button.
 - **Chip status.** Controllers connect only through the chip. The PC's own Bluetooth is never used, even if it's on.
 - **Connected controllers**, each with a Disconnect button.
-- **Mode:** Switch 1, Switch 2, PS5, Xbox, Wii, or Mouse.
+- **Mode:** Switch 1, Switch 2, PS5, Xbox, Wii, Wii Real, or Mouse.
   - Switch 1, Switch 2 and PS5 use the USBIP driver.
   - Xbox switches to the WinUHid driver automatically. If WinUHid isn't installed, the app offers to install it.
   - Wii is for the Dolphin emulator. The right Joy-Con is the Wii Remote and the left Joy-Con is the Nunchuk. See "Wii mode in Dolphin" below.
+  - Wii Real is also for Dolphin: each player shows up as a **real** Wii Remote with a Nunchuk. See "Wii Real mode in Dolphin" below.
   - Mouse turns the gyro into a mouse: ZR is left click, ZL is right click. The stick on the Joy-Con that's moving the mouse is a scroll wheel (up/down and left/right) and doesn't move the pointer. The other buttons keep working as the controller type you were using. Click another mode to leave Mouse mode.
   - **Shortcut:** hold **SL + SR** on either Joy-Con (or **GL + GR** on a Pro Controller 2) for 3 seconds to switch to Mouse mode. The controller plays three strong chirps rising in pitch. Hold them again for 3 seconds to go back to the mode you were in; the chirps fall in pitch.
   - **Joy-Con mouse sensor:** in Mouse mode you can also slide a Joy-Con on a desk like a real mouse (L/R = left click, ZL/ZR = right click). When you lift it, the gyro takes over after 1 second, with a quick buzz. If up/down moves slower than left/right, raise **Sensor up/down speed** in the MOUSE section. **Sensor speed** there speeds up or slows down the sensor only; the gyro's speed doesn't change. The MOUSE section appears only in Mouse mode. The sensor is off in every other mode, so resting a Joy-Con on a table never moves the mouse while you play.
@@ -63,6 +64,18 @@ Settings are saved in `config.yaml` in this folder. That's separate from the ful
 
 Click **Open Log** and send `slim.log`, or copy the text from the console window. Also say what you clicked and what happened.
 
+## Wii Real mode in Dolphin
+
+Wii Real creates a virtual USB Wii Remote for each connected player (right Joy-Con = Wii Remote, left Joy-Con = Nunchuk). Dolphin sees it as a real Wii Remote, the same way it sees Wii Remotes on a DolphinBar, and the game talks to it directly. Nothing in Dolphin needs mapping.
+
+1. In this app, click **Wii Real**. It needs the WinUHid driver; if you've used Xbox mode, it's already installed.
+2. In Dolphin, click **Controllers**. Set **Wii Remote 1** to **Real Wii Remote** (and 2-4 for more players). Under **Real Wii Remotes**, tick **Continuous Scanning**.
+3. Start a game. Point with the right Joy-Con; press **R** to recenter the pointer.
+
+Buttons are the same as Wii mode (A = A, B = ZR, 1/2 = Y/X, -/+/Home, D-pad = left Joy-Con arrows or right stick, Nunchuk C/Z = L/ZL). Tilt, swing and shake are your real Joy-Con motion, so shaking the Nunchuk works too.
+
+Not supported yet: Wii MotionPlus (games that need it, like Skyward Sword, won't start), and the Wii Remote speaker. The pointer assumes the sensor bar is **below** the TV (the Wii's default setting).
+
 ## Updating
 
 Updates come from the main branch of https://github.com/GainzGoblin69/Switch2Connect-Slim. The `VERSION` file there holds the newest version number. The updater keeps `config.yaml` and the `.venv` folder. If a new version needs new libraries, it installs them before restarting. The .exe version updates too, as long as it stays in the `dist` folder where BUILD SLIM EXE.bat put it: it downloads the new version into this folder, rebuilds the .exe (a minute or two), swaps it in, and restarts. The .exe keeps its own settings in `dist\config.yaml`. The build log is saved as `exe_build.log` next to `slim.log`.
@@ -78,6 +91,9 @@ This is a modified version of Switch 2 Connect v3.5 by TommyWabg (https://github
 - `src/slim_updater.py` (new): in-app updates from this repo's main branch. When the .exe restarts itself, it starts the new .exe with a clean environment, so the new .exe doesn't look for Python in the old one's deleted unpack folder.
 - `src/dolphin_wii.py` (new): Dolphin Wii Remote + Nunchuk profiles and DSU setup.
 - `src/controller_art.py` (new): smooth Joy-Con 2 pictures drawn in each controller's own colors.
+- `src/wiimote_device.py`, `src/wiimote_crypto_tables.py` (new): the Wii Remote and Nunchuk as seen by a Wii game, ported from Dolphin's emulated Wii Remote (GPL-2.0-or-later).
+- `src/wiimote_input.py` (new): Joy-Con input to Wii Remote input, including a port of Dolphin's IMU pointer and IR camera projection.
+- `src/virtual_wiimote.py` (new): the virtual USB Wii Remote (WinUHid, 057E:0306) for Wii Real mode.
 - `src/slim.py` also re-attaches `slim.log` after `controller.py` replaces the log handlers, so the windowless .exe keeps a full log. The .exe build leaves out comtypes' test suite.
 - `src/controller.py`: optional up/down scale for the Joy-Con mouse sensor, an optional scroll-only stick on the Joy-Con moving the mouse, an optional speed multiplier for the mouse sensor, and an optional wait before the gyro takes over the mouse after the Joy-Con is lifted.
 - `src/cemuhook_udp.py`, `src/virtual_controller.py`: motion for Dolphin is sent on each player's slot (player 1 = DSU pad 0), so the Dolphin profiles always match. It reuses the original engine and hides the original window.

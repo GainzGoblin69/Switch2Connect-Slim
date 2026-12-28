@@ -1,0 +1,249 @@
+# Switch 2 Connect Slim - a virtual "real" Wii Remote for Dolphin.
+# Copyright (C) 2026 GainzGoblin69. Part of a modified version of Switch 2 Connect
+# by TommyWabg. Licensed under the GNU General Public License v3 or later.
+#
+# Creates a USB HID device with the Wii Remote's IDs (057E:0306) and HID descriptor
+# through the WinUHid driver. Dolphin's "Real Wii Remote" scanner accepts any HID
+# device with those IDs (WiimoteReal/IOWin.cpp: IsKnownDeviceId), the same way it
+# accepts Wii Remotes on a Mayflash DolphinBar, then talks to it with plain
+# ReadFile/WriteFile. wiimote_device.WiimoteDevice answers like a real Wii Remote;
+# wiimote_input.WiimoteInputBuilder supplies the player's Joy-Con input.
+
+import asyncio
+import ctypes
+import logging
+import threading
+import time
+
+import winuhid_client as wu
+from wiimote_device import WiimoteDevice, hid_report_descriptor
+from wiimote_input import WiimoteInputBuilder
+
+logger = logging.getLogger("slim.wiimote")
+
+WIIMOTE_VID = 0x057E
+WIIMOTE_PID = 0x0306
+UPDATE_HZ = 200
+RUMBLE_REFRESH_SECONDS = 0.1
+
+
+def driver_available():
+    return getattr(wu, "_winuhid", None) is not None
+
+
+class _HidDevice:
+    """One WinUHid device that looks like a Wii Remote."""
+
+    def __init__(self, slot, on_output):
+        self.device = None
+        self._lock = threading.Lock()
+        self._on_output = on_output
+        raw = hid_report_descriptor()
+        self._descriptor = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
+        lib = wu._winuhid
+        if lib is None:
+            raise RuntimeError("The WinUHid driver isn't loaded.")
+        config = wu.WINUHID_DEVICE_CONFIG()
+        config.SupportedEvents = wu.WINUHID_EVENT_WRITE_REPORT
+        config.VendorID = WIIMOTE_VID
+        config.ProductID = WIIMOTE_PID
+        config.VersionNumber = 0x0100
+        config.ReportDescriptorLength = len(raw)
+        config.ReportDescriptor = ctypes.cast(self._descriptor, ctypes.c_void_p)
+        config.ContainerId = wu.GUID()
+        config.InstanceID = f"SWITCH2CONNECT_WIIMOTE_{slot + 1}"
+        config.HardwareIDs = None
+        config.ReadReportPeriodUs = 0
+        device = lib.WinUHidCreateDevice(ctypes.byref(config))
+        if not device:
+            raise RuntimeError(f"Creating the virtual Wii Remote failed (error {ctypes.GetLastError()}).")
+        self.device = device
+        # Keep a reference: the driver calls this from its own thread.
+        self._callback = wu.WINUHID_EVENT_CALLBACK(self._event)
+        if not lib.WinUHidStartDevice(device, self._callback, None):
+            error = ctypes.GetLastError()
+            self.close()
+            raise RuntimeError(f"Starting the virtual Wii Remote failed (error {error}).")
+
+    def _event(self, _context, device, event_ptr):
+        try:
+            event = event_ptr.contents
+            if event.Type == wu.WINUHID_EVENT_WRITE_REPORT:
+                length = min(int(event.u.Write.DataLength), 1024)
+                data = bytes(event.u.Write.Data[:length])
+                # Numbered reports arrive as report ID + data.
+                if not data or data[0] != event.ReportId:
+                    data = bytes((event.ReportId,)) + data
+                wu._winuhid.WinUHidCompleteWriteEvent(device, event_ptr, True)
+                self._on_output(data)
+            # Only write events are requested from the driver.
+        except Exception:
+            logger.exception("Virtual Wii Remote event failed")
+
+    def submit(self, report):
+        with self._lock:
+            if not self.device:
+                return False
+            buf = (ctypes.c_ubyte * len(report)).from_buffer_copy(report)
+            return bool(wu._winuhid.WinUHidSubmitInputReport(self.device, ctypes.byref(buf), len(report)))
+
+    def close(self):
+        with self._lock:
+            device, self.device = self.device, None
+        if device:
+            wu._winuhid.WinUHidDestroyDevice(device)   # stops the device first
+
+
+class VirtualWiimote:
+    """One player's virtual Wii Remote: device, protocol model and 200 Hz loop."""
+
+    def __init__(self, slot, vc):
+        self.slot = slot
+        self.vc = vc
+        self.model = WiimoteDevice(rumble_callback=self._on_rumble)
+        self.builder = WiimoteInputBuilder()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._rumble_on = False
+        self._rumble_sent = 0.0
+        self.hid = _HidDevice(slot, self._on_output)
+        self.thread = threading.Thread(target=self._run, name=f"wiimote-{slot + 1}", daemon=True)
+        self.thread.start()
+        logger.info("Virtual Wii Remote %d created (057E:0306)", slot + 1)
+
+    # ------------------------------------------------------------- controllers
+    def _controllers(self):
+        """(remote, nunchuk, remote_is_pro, horizontal) for this player."""
+        vc = self.vc
+        controllers = [c for c in (getattr(vc, "controllers", None) or []) if c is not None]
+        right = next((c for c in controllers if _safe(c.is_joycon_right)), None)
+        left = next((c for c in controllers if _safe(c.is_joycon_left)), None)
+        pro = next((c for c in controllers if not _safe(c.is_joycon)), None)
+        horizontal = getattr(vc, "hold_mode", "Vertical") == "Horizontal" and len(controllers) == 1
+        if right is not None:
+            return right, left, False, horizontal
+        if pro is not None:
+            return pro, None, True, False
+        return None, None, False, False
+
+    # -------------------------------------------------------------------- loop
+    def _on_output(self, report):
+        self.model.handle_output(report)
+        self._wake.set()
+
+    def _run(self):
+        period = 1.0 / UPDATE_HZ
+        next_tick = time.perf_counter()
+        while not self._stop.is_set():
+            now = time.perf_counter()
+            if now >= next_tick:
+                next_tick = max(next_tick + period, now)
+                try:
+                    remote, nunchuk, is_pro, horizontal = self._controllers()
+                    state = self.builder.build(remote, nunchuk, now, remote_is_pro=is_pro,
+                                               horizontal=horizontal)
+                    self.model.update(state)
+                except Exception:
+                    logger.debug("Wii Remote update failed", exc_info=True)
+                self._refresh_rumble(now)
+            for report in self.model.take_reports():
+                if not self.hid.submit(report):
+                    logger.debug("Submitting Wii Remote report 0x%02X failed", report[0])
+            self._wake.wait(max(0.0, next_tick - time.perf_counter()))
+            self._wake.clear()
+
+    # ------------------------------------------------------------------ rumble
+    def _on_rumble(self, on):
+        self._rumble_on = bool(on)
+        self._rumble_sent = 0.0
+        if not on:
+            self._send_vibration(False)
+
+    def _refresh_rumble(self, now):
+        if self._rumble_on and now - self._rumble_sent >= RUMBLE_REFRESH_SECONDS:
+            self._rumble_sent = now
+            self._send_vibration(True)
+
+    def _send_vibration(self, on):
+        try:
+            from controller import VibrationData
+        except Exception:
+            return
+        loop = getattr(self.vc, "loop", None)
+        remote = self._controllers()[0]
+        if loop is None or remote is None:
+            return
+        v = VibrationData(lf_amp=520, hf_amp=380) if on else VibrationData(lf_amp=0, hf_amp=0)
+        try:
+            asyncio.run_coroutine_threadsafe(
+                remote.set_vibration(v, v, v, ignore_freq_scaling=True, pair_sustain=False), loop)
+        except Exception:
+            logger.debug("Wii Remote rumble failed", exc_info=True)
+
+    # ------------------------------------------------------------------- close
+    def close(self):
+        self._stop.set()
+        self._wake.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout=1.0)
+        if self._rumble_on:
+            self._send_vibration(False)
+        self.hid.close()
+        logger.info("Virtual Wii Remote %d removed", self.slot + 1)
+
+
+def _safe(fn):
+    try:
+        return bool(fn())
+    except Exception:
+        return False
+
+
+class WiimoteManager:
+    """Keeps one virtual Wii Remote per connected player while Wii (Real) is on."""
+
+    def __init__(self):
+        self.remotes = {}     # slot -> VirtualWiimote
+        self.active = False
+        self.last_error = None
+
+    def start(self):
+        self.active = True
+        self.last_error = None
+
+    def stop(self):
+        self.active = False
+        for slot in list(self.remotes):
+            self._remove(slot)
+
+    def sync(self, controllers):
+        """controllers: the app's player list (index = player slot)."""
+        if not self.active:
+            return
+        wanted = {}
+        for slot, vc in enumerate(list(controllers or [])[:4]):
+            if vc is None or not getattr(vc, "controllers", None):
+                continue
+            has_remote = any(_safe(c.is_joycon_right) or not _safe(c.is_joycon)
+                             for c in vc.controllers if c is not None)
+            if has_remote:
+                wanted[slot] = vc
+        for slot in list(self.remotes):
+            if slot not in wanted or self.remotes[slot].vc is not wanted[slot]:
+                self._remove(slot)
+        for slot, vc in wanted.items():
+            if slot not in self.remotes:
+                try:
+                    self.remotes[slot] = VirtualWiimote(slot, vc)
+                    self.last_error = None
+                except Exception as exc:
+                    self.last_error = str(exc)
+                    logger.exception("Couldn't create virtual Wii Remote %d", slot + 1)
+
+    def _remove(self, slot):
+        remote = self.remotes.pop(slot, None)
+        if remote is not None:
+            try:
+                remote.close()
+            except Exception:
+                logger.exception("Closing virtual Wii Remote %d failed", slot + 1)
