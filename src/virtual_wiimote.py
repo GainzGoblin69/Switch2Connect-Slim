@@ -244,18 +244,21 @@ class VirtualWiimote:
     def _log_rates(self, now, since):
         span = max(1e-6, now - since)
         parts = ["%.0f updates/s, %.0f data reports/s" % (self.ticks / span, self.data_reports / span)]
-        remote, nunchuk = self._controllers()[:2]
+        remote, nunchuk, is_pro_remote = self._controllers()[:3]
         for name, c in (("remote", remote), ("nunchuk", nunchuk)):
             tl = MOTION_HUB.get(c)
             if tl is not None:
-                n, gap, unit, problem = tl.take_stats()
+                n, gap, unit, problem, clipped, peak = tl.take_stats()
                 if problem:
                     clock = "arrival time (Joy-Con clock %s)" % problem
                 elif unit is None:
                     clock = "arrival time (learning the Joy-Con clock)"
                 else:
                     clock = "Joy-Con clock %.3g s/tick" % unit
-                parts.append("%s motion %.0f/s (max gap %.0f ms, %s)" % (name, n / span, gap * 1000, clock))
+                dps = 1.0 / 14.285714 if is_pro_remote and name == "remote" else 1.0 / 16.384
+                parts.append("%s motion %.0f/s (max gap %.0f ms, %s, fastest turn %.0f deg/s%s)" % (
+                    name, n / span, gap * 1000, clock, peak * dps,
+                    ", past the gyro's limit %d times" % clipped if clipped else ""))
         ratio, used = self.scale_check.ratio()
         window, wused = self.scale_check.take_window()
         if ratio is not None:

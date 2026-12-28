@@ -27,6 +27,7 @@ HISTORY_SECONDS = 0.5
 # Joy-Con timestamp units we recognize (seconds per tick).
 KNOWN_UNITS = (1e-6, 1e-5, 1e-4, 1e-3, 1.0 / 32768, 1.0 / 48000)
 UNIT_LEARN_SECONDS = 1.0
+GYRO_LIMIT_RAW = 32000        # +-2000 deg/s: the gyro can't measure past this
 OFFSET_LEAK_PER_SECOND = 0.0005   # lets the clock offset follow slow drift
 # A timestamp that doesn't move forward (a repeated packet, a hiccup) is skipped;
 # only if this many of the last 200 packets are bad is the Joy-Con clock given up.
@@ -129,11 +130,17 @@ class MotionTimeline:
         self.clock = _ClockMap()
         self.received = 0
         self.max_gap = 0.0
+        self.clipped = 0
+        self.peak_raw = 0
         self._last_arrival = None
 
-    def push(self, dev_time, gyro_raw, accel_raw, host=None):
+    def push(self, dev_time, gyro_raw, accel_raw, host=None, gyro_untouched=None):
         host = time.perf_counter() if host is None else host
         with self._lock:
+            peak = max(abs(v) for v in (gyro_untouched or gyro_raw))
+            self.peak_raw = max(self.peak_raw, peak)
+            if peak >= GYRO_LIMIT_RAW:
+                self.clipped += 1
             if self._last_arrival is not None:
                 self.max_gap = max(self.max_gap, host - self._last_arrival)
             self._last_arrival = host
@@ -201,8 +208,8 @@ class MotionTimeline:
     def take_stats(self):
         with self._lock:
             stats = (self.received, self.max_gap, self.clock.unit,
-                     self.clock.reason if self.clock.failed else None)
-            self.received, self.max_gap = 0, 0.0
+                     self.clock.reason if self.clock.failed else None, self.clipped, self.peak_raw)
+            self.received, self.max_gap, self.clipped, self.peak_raw = 0, 0.0, 0, 0
         return stats
 
 
@@ -227,7 +234,8 @@ class MotionHub:
             return
         if getattr(controller, "is_calibrating", False):
             return
-        self.timeline(controller).push(getattr(input_data, "time", None), g, a)
+        self.timeline(controller).push(getattr(input_data, "time", None), g, a,
+                                       gyro_untouched=tuple(gyro))
 
     def timeline(self, controller):
         key = id(controller)
