@@ -28,7 +28,7 @@ ZIP_URL = "https://api.github.com/repos/{repo}/zipball/{ref}"
 
 # Never overwritten by an update: the user's own settings and environment.
 KEEP_FILES = {"config.yaml"}
-KEEP_DIRS = {".venv", ".git", "dist", "build"}
+KEEP_DIRS = {".venv", ".git", "dist", "build", "dist_update"}
 PENDING_SUFFIX = ".slim-new"
 
 
@@ -164,3 +164,89 @@ def wait_for_process_exit(pid, timeout_ms=20000):
             kernel32.CloseHandle(handle)
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------- .exe updates
+# The .exe is built from this folder's source by "BUILD SLIM EXE.bat" into
+# <source folder>\dist. It can't replace itself while it runs, so an update:
+#   1. downloads the new source into the source folder (dist is left alone),
+#   2. rebuilds the .exe into a staging folder with the same build script,
+#   3. starts a small helper that waits for this .exe to close, moves the new
+#      .exe over it, and starts it.
+
+EXE_NAME = "Switch2Connect_Slim.exe"
+BUILD_SCRIPT = "BUILD SLIM EXE.bat"
+STAGING_DIR = "dist_update"
+
+
+def frozen_source_root(exe_path):
+    """The source folder an .exe in <source>\\dist was built from, or None."""
+    exe_dir = os.path.dirname(os.path.abspath(exe_path))
+    root = os.path.dirname(exe_dir)
+    needed = (os.path.join(root, "src", "slim.py"),
+              os.path.join(root, ".venv", "Scripts", "python.exe"),
+              os.path.join(root, BUILD_SCRIPT))
+    return root if all(os.path.isfile(p) for p in needed) else None
+
+
+def venv_python(root):
+    return os.path.join(root, ".venv", "Scripts", "python.exe")
+
+
+def rebuild_exe(root, log_path, timeout=1200):
+    """Run the build script into the staging folder. Returns the new .exe's path."""
+    import subprocess
+    staging = os.path.join(root, STAGING_DIR)
+    shutil.rmtree(staging, ignore_errors=True)
+    env = dict(os.environ, SLIM_DIST=staging, SLIM_NO_PAUSE="1")
+    with open(log_path, "w", encoding="utf-8", errors="replace") as log:
+        proc = subprocess.run(
+            ["cmd", "/c", os.path.join(root, BUILD_SCRIPT)], cwd=root, env=env,
+            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    new_exe = os.path.join(staging, EXE_NAME)
+    if proc.returncode != 0 or not os.path.isfile(new_exe):
+        raise RuntimeError(f"Rebuilding the .exe failed (code {proc.returncode}). See {log_path}")
+    return new_exe
+
+
+def swap_exe_and_restart(new_exe, target_exe, pid):
+    """Start a hidden helper that replaces target_exe once process `pid` has exited."""
+    import subprocess
+    staging = os.path.dirname(new_exe)
+    script = os.path.join(tempfile.gettempdir(), f"s2c_slim_swap_{pid}.cmd")
+    # ping is used for 1-second waits because it works without a visible console.
+    lines = [
+        "@echo off",
+        "setlocal",
+        "set TRIES=0",
+        ":wait",
+        f'tasklist /FI "PID eq {int(pid)}" 2>nul | find "{int(pid)}" >nul',
+        "if not errorlevel 1 (",
+        "  ping -n 2 127.0.0.1 >nul",
+        "  goto wait",
+        ")",
+        ":move",
+        f'move /Y "{new_exe}" "{target_exe}" >nul 2>&1',
+        "if errorlevel 1 (",
+        "  set /a TRIES+=1",
+        "  if %TRIES% GEQ 30 goto done",
+        "  ping -n 2 127.0.0.1 >nul",
+        "  goto move",
+        ")",
+        f'rmdir /S /Q "{staging}" >nul 2>&1',
+        ":done",
+        f'start "" "{target_exe}"',
+        '(goto) 2>nul & del "%~f0"',
+    ]
+    try:
+        "".encode("oem")  # cmd reads .cmd files in the console (OEM) code page
+        encoding = "oem"
+    except LookupError:
+        encoding = "ascii"
+    with open(script, "w", encoding=encoding, errors="replace", newline="\r\n") as f:
+        f.write("\n".join(lines) + "\n")
+    subprocess.Popen(
+        ["cmd", "/c", script], cwd=os.path.dirname(target_exe), stdin=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))

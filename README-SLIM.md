@@ -63,7 +63,7 @@ Click **Open Log** and send `slim.log`, or copy the text from the console window
 
 ## Updating
 
-Updates come from the main branch of https://github.com/GainzGoblin69/Switch2Connect-Slim. The `VERSION` file there holds the newest version number. The updater keeps `config.yaml` and the `.venv` folder. If a new version needs new libraries, it installs them before restarting. The .exe version can't update itself; it opens the download page instead.
+Updates come from the main branch of https://github.com/GainzGoblin69/Switch2Connect-Slim. The `VERSION` file there holds the newest version number. The updater keeps `config.yaml` and the `.venv` folder. If a new version needs new libraries, it installs them before restarting. The .exe version updates too, as long as it stays in the `dist` folder where BUILD SLIM EXE.bat put it: it downloads the new version into this folder, rebuilds the .exe (a minute or two), swaps it in, and restarts. The .exe keeps its own settings in `dist\config.yaml`. The build log is saved as `exe_build.log` next to `slim.log`.
 
 ## Making an .exe (optional, later)
 

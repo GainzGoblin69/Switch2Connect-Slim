@@ -113,7 +113,7 @@ discoverer.CHIP_ONLY = True
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.2"
+SLIM_VERSION_NUMBER = "1.3"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
 PLAY_PROFILE = "Slim Play"
@@ -754,38 +754,53 @@ class SlimWindow(ControllerWindow):
         info = self._update_info
         if not info:
             return
-        ref = info[0]
-        if getattr(sys, "frozen", False):
-            # The .exe can't replace itself; send the user to the download page.
-            webbrowser.open(slim_updater.REPO_URL)
-            return
-        if not self.ask_centered_yes_no(
-                "Update", f"Update to version {self._version_text(info[1])} now? The app will restart, "
-                          "and your settings are kept."):
+        ref, version = info
+        frozen = bool(getattr(sys, "frozen", False))
+        if frozen:
+            # The .exe updates the source folder it was built from, then rebuilds itself.
+            root = slim_updater.frozen_source_root(sys.executable)
+            if root is None:
+                self.show_centered_message(
+                    "Update", "This .exe can only update itself from the dist folder inside the "
+                              "Switch2Connect-Slim folder it was built in, with SETUP SLIM.bat run "
+                              "there. Opening the download page instead.")
+                webbrowser.open(slim_updater.REPO_URL)
+                return
+            question = (f"Update to version {self._version_text(version)} now? The app downloads it, "
+                        "rebuilds the .exe (a minute or two), and restarts. Your settings are kept.")
+        else:
+            root = APP_ROOT
+            question = (f"Update to version {self._version_text(version)} now? The app will restart, "
+                        "and your settings are kept.")
+        if not self.ask_centered_yes_no("Update", question):
             return
         self._update_btn.config(text="Updating...", state=tk.DISABLED)
-        self._update_label.config(text="Downloading the update...")
+        self._update_status_text = "Downloading the update..."
         result = {}
 
         def work():
             try:
-                outcome = slim_updater.download_and_install(ref, APP_ROOT)
-                result["outcome"] = outcome
+                outcome = slim_updater.download_and_install(ref, root)
                 if outcome["requirements_changed"]:
                     self._update_status_text = "Installing new libraries..."
+                    python = slim_updater.venv_python(root) if frozen else sys.executable
                     proc = subprocess.run(
-                        [sys.executable, "-m", "pip", "install", "-r",
-                         os.path.join(APP_ROOT, "requirements-slim.txt")],
-                        cwd=APP_ROOT, capture_output=True, text=True,
+                        [python, "-m", "pip", "install", "-r", os.path.join(root, "requirements-slim.txt")],
+                        cwd=root, capture_output=True, text=True, stdin=subprocess.DEVNULL,
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                     if proc.returncode != 0:
                         logger.error("pip install after update failed:\n%s\n%s", proc.stdout, proc.stderr)
                         result["pip_failed"] = True
+                if frozen and not result.get("pip_failed"):
+                    self._update_status_text = "Rebuilding the app (a minute or two)..."
+                    result["new_exe"] = slim_updater.rebuild_exe(
+                        root, os.path.join(LOG_DIR, "exe_build.log"))
             except Exception as exc:
                 logger.exception("Update failed")
                 result["error"] = exc
 
         def finish():
+            self._update_status_text = None
             if "error" in result:
                 self._update_btn.config(text="Update Now", state=tk.NORMAL)
                 self._update_label.config(text="The update failed.")
@@ -793,10 +808,24 @@ class SlimWindow(ControllerWindow):
                                                      "Click Open Log for details.")
                 return
             if result.get("pip_failed"):
+                self._update_btn.config(text="Update Now", state=tk.NORMAL)
+                self._update_label.config(text="The update needs new libraries.")
                 self.show_centered_message(
                     "Update", "The update was downloaded, but new libraries didn't install. "
-                              "Run SETUP SLIM.bat after the app closes.")
-            self._restart_app()
+                              "Close the app, run SETUP SLIM.bat, and try again.")
+                return
+            if frozen:
+                try:
+                    slim_updater.swap_exe_and_restart(result["new_exe"], sys.executable, os.getpid())
+                except Exception:
+                    logger.exception("Could not start the .exe swap helper")
+                    self.show_centered_message(
+                        "Update", "The new .exe is ready in the dist_update folder, but it couldn't "
+                                  "be swapped in. Close the app and copy it into the dist folder.")
+                    return
+                self.on_quit()
+            else:
+                self._restart_app()
 
         def poll():
             text = getattr(self, "_update_status_text", None)

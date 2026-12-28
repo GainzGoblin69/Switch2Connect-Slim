@@ -205,3 +205,4 @@ __marimo__/
 sw2cont/
 # Slim: local Python environment
 .venv/
+dist_update/

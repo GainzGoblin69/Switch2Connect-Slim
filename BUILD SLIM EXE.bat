@@ -2,22 +2,25 @@
 REM Optional: builds a single Switch2Connect_Slim.exe in the dist folder, so the app
 REM runs without Python. Run "SETUP SLIM.bat" first. Only worth doing once the slim
 REM app works well when started with "RUN SLIM.bat".
+REM The app's updater runs this with SLIM_NO_PAUSE=1 (no "press a key" stops) and
+REM SLIM_DIST set to a staging folder, because the running .exe in dist is locked.
 setlocal
 cd /d "%~dp0"
+if not defined SLIM_DIST set "SLIM_DIST=dist"
 if not exist ".venv\Scripts\python.exe" (
     echo Run "SETUP SLIM.bat" first.
-    pause
+    if not defined SLIM_NO_PAUSE pause
     exit /b 1
 )
 ".venv\Scripts\python.exe" -m pip install pyinstaller==6.20.0
 if errorlevel 1 (
-    pause
+    if not defined SLIM_NO_PAUSE pause
     exit /b 1
 )
 
 for /d /r src %%p in (__pycache__) do if exist "%%p\" rmdir /S /Q "%%p"
 
-".venv\Scripts\python.exe" -m PyInstaller --noconsole --onefile --clean --paths src ^
+".venv\Scripts\python.exe" -m PyInstaller --noconsole --onefile --clean --noconfirm --paths src --distpath "%SLIM_DIST%" ^
  --add-binary "drivers/WinUHid.dll;drivers" --add-binary "drivers/WinUHidDevs.dll;drivers" ^
  --add-binary "drivers/dualsense_haptic_native.dll;drivers" ^
  --add-data "resources;resources" --add-data "config.yaml;resources" ^
@@ -41,6 +44,6 @@ for /d /r src %%p in (__pycache__) do if exist "%%p\" rmdir /S /Q "%%p"
  --name "Switch2Connect_Slim" --icon="resources/images/icon.ico" src/slim.py
 set "BUILD_EXIT=%ERRORLEVEL%"
 echo.
-if "%BUILD_EXIT%"=="0" echo Done: dist\Switch2Connect_Slim.exe
-pause
+if "%BUILD_EXIT%"=="0" echo Done: %SLIM_DIST%\Switch2Connect_Slim.exe
+if not defined SLIM_NO_PAUSE pause
 exit /b %BUILD_EXIT%
