@@ -179,6 +179,21 @@ BUILD_SCRIPT = "BUILD SLIM EXE.bat"
 STAGING_DIR = "dist_update"
 
 
+def clean_child_environment():
+    """Environment for starting another .exe (or the build) from this .exe.
+
+    A PyInstaller .exe passes internal variables to its child processes so they
+    reuse its unpack folder. A *new* .exe that inherits them tries to load Python
+    from this .exe's unpack folder, which is deleted when this .exe exits ("Failed
+    to load Python DLL ... _MEI..."). Drop them, and ask the bootloader to ignore
+    any that remain.
+    """
+    env = {k: v for k, v in os.environ.items()
+           if not (k.upper().startswith("_PYI_") or k.upper().startswith("_MEIPASS"))}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
 def frozen_source_root(exe_path):
     """The source folder an .exe in <source>\\dist was built from, or None."""
     exe_dir = os.path.dirname(os.path.abspath(exe_path))
@@ -198,7 +213,7 @@ def rebuild_exe(root, log_path, timeout=1200):
     import subprocess
     staging = os.path.join(root, STAGING_DIR)
     shutil.rmtree(staging, ignore_errors=True)
-    env = dict(os.environ, SLIM_DIST=staging, SLIM_NO_PAUSE="1")
+    env = dict(clean_child_environment(), SLIM_DIST=staging, SLIM_NO_PAUSE="1")
     with open(log_path, "w", encoding="utf-8", errors="replace") as log:
         proc = subprocess.run(
             ["cmd", "/c", os.path.join(root, BUILD_SCRIPT)], cwd=root, env=env,
@@ -236,6 +251,7 @@ def swap_exe_and_restart(new_exe, target_exe, pid):
         ")",
         f'rmdir /S /Q "{staging}" >nul 2>&1',
         ":done",
+        "set PYINSTALLER_RESET_ENVIRONMENT=1",
         f'start "" "{target_exe}"',
         '(goto) 2>nul & del "%~f0"',
     ]
@@ -248,5 +264,6 @@ def swap_exe_and_restart(new_exe, target_exe, pid):
         f.write("\n".join(lines) + "\n")
     subprocess.Popen(
         ["cmd", "/c", script], cwd=os.path.dirname(target_exe), stdin=subprocess.DEVNULL,
+        env=clean_child_environment(),
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))

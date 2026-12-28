@@ -116,7 +116,7 @@ discoverer.CHIP_ONLY = True
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.5"
+SLIM_VERSION_NUMBER = "1.6"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
 PLAY_PROFILE = "Slim Play"
@@ -140,7 +140,8 @@ MODE_HINTS = {
     "Xbox": "Controllers appear as an Xbox One controller.",
     "Wii": "For Dolphin: right Joy-Con = Wii Remote, left Joy-Con = Nunchuk. "
            "Click Set Up Dolphin once, then load the profile in Dolphin.",
-    "Mouse": "Gyro moves the mouse. ZR = left click, ZL = right click, right stick also moves the mouse. "
+    "Mouse": "Gyro moves the mouse. ZR = left click, ZL = right click. The stick on the Joy-Con "
+             "moving the mouse scrolls (up/down/left/right). "
              "Hold SL + SR for 3 seconds to go back.",
 }
 CATEGORIES = ["xbox", "ps4", "ps5_winuhid", "ps5_usbip", "switch1", "switch2"]
@@ -218,6 +219,15 @@ def _clean_profile(profile, mouse, wii=False):
                 for side in ("left", "right"):
                     if isinstance(ir.get(side), dict):
                         ir[side]["function"] = ir_function
+        if mouse:
+            # The stick on the Joy-Con moving the mouse is a 4-way scroll wheel (set
+            # live by controller.MOUSE_SIDE_STICK_SCROLL); no stick moves the mouse.
+            for scope_data in (data, data.get("in_app_gyro_mode_mappings")):
+                if isinstance(scope_data, dict):
+                    for key in ("l_joystick", "r_joystick"):
+                        if scope_data.get(f"{key}_mapping") == "Mouse":
+                            scope_data[f"{key}_mapping"] = "Default"
+                        scope_data[f"{key}_scroll_mode"] = "Up/Down/Left/Right"
         # The defaults put "Change Profile" on the right Joy-Con's SR rail button,
         # which would cycle profiles behind the slim window's back.
         for scope in (data, data.get("in_app_gyro_mode_mappings")):
@@ -818,7 +828,10 @@ class SlimWindow(ControllerWindow):
         self._ir_save_job = self.root.after(800, CONFIG.save_config)
 
     def _sync_cemuhook(self):
-        """The motion server for Dolphin runs only in Wii mode."""
+        """The motion server for Dolphin runs only in Wii mode; the mouse-side
+        stick scrolls only in Mouse mode."""
+        controller_module.MOUSE_SIDE_STICK_SCROLL = (
+            getattr(CONFIG, "active_profile", "") == MOUSE_PROFILE)
         try:
             if getattr(CONFIG, "active_profile", "") == WII_PROFILE:
                 gui.cemuhook_server.start()

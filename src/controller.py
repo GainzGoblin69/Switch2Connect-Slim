@@ -1660,6 +1660,30 @@ def _native_rumble_frame(v) -> "VibrationData":
 IR_MOUSE_Y_SCALE = 1.0
 OPTICAL_GYRO_HOLDOFF_SECONDS = 0.0
 OPTICAL_GYRO_RELEASE_CALLBACK = None
+# MOUSE_SIDE_STICK_SCROLL: in Mouse mode, the stick on the Joy-Con that moves the
+#   mouse (optical sensor or gyro) is only a scroll wheel, and the optical
+#   sensor's own up/down stick scroll is off so it doesn't scroll twice.
+MOUSE_SIDE_STICK_SCROLL = False
+
+
+def _is_mouse_side(controller):
+    """True if this controller is the one moving the mouse in its Joy-Con pair.
+
+    The Joy-Con whose optical sensor was used most recently wins; before the
+    sensor is used, it's the one whose gyro drives the mouse.
+    """
+    if not controller.is_joycon():
+        return True
+    owner = getattr(controller, "_merged_mouse_output_owner", controller) or controller
+    sources = tuple(getattr(owner, "_merged_mouse_sources", None) or (controller,))
+    if controller not in sources:
+        sources = sources + (controller,)
+    latest = max(sources, key=lambda s: float(getattr(s, "_optical_last_active", 0.0) or 0.0))
+    if float(getattr(latest, "_optical_last_active", 0.0) or 0.0) > 0.0:
+        return latest is controller
+    if len(sources) == 1:
+        return True
+    return bool(getattr(controller, "gyro_active", False)) and not getattr(controller, "_skip_gyro_mouse", False)
 
 
 def _collect_interpolation_sources(controller):
@@ -6697,7 +6721,7 @@ class Controller:
                 else:
                     scroll_value = inputData.left_stick[1]
 
-                if abs(scroll_value) > 0.2:
+                if abs(scroll_value) > 0.2 and not MOUSE_SIDE_STICK_SCROLL:
                     # WinUHidMouseReportScroll counts in 1/120ths of a detent, the same
                     # scale as WHEEL_DELTA, so the magnitude carries over unchanged.
                     scroll_amount = int(scroll_value * 60 * mouse_config.scroll_sensitivity)
@@ -7922,6 +7946,11 @@ class Controller:
     def _apply_shared_joystick_mapping(self, inputData):
         left_mode = CONFIG.get_mapping_setting_scoped("l_joystick", "Default", self._in_app_gyro_mapping_scope())
         right_mode = CONFIG.get_mapping_setting_scoped("r_joystick", "Default", self._in_app_gyro_mapping_scope())
+        if MOUSE_SIDE_STICK_SCROLL and _is_mouse_side(self):
+            if self.is_joycon_left():
+                left_mode = "Scroll Wheel"
+            else:
+                right_mode = "Scroll Wheel"
         original_left = inputData.left_stick
         original_right = inputData.right_stick
         output_left = original_left
