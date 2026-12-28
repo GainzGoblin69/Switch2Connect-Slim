@@ -116,7 +116,7 @@ discoverer.CHIP_ONLY = True
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.6"
+SLIM_VERSION_NUMBER = "1.7"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
 PLAY_PROFILE = "Slim Play"
@@ -178,6 +178,8 @@ GYRO_TAKEOVER_SECONDS = 0.05
 OPTICAL_GYRO_HOLDOFF = 1.0
 IR_Y_SCALE_DEFAULT = 1.5
 IR_Y_SCALE_RANGE = (0.5, 3.0)
+MOUSE_SPEED_DEFAULT = 1.0
+MOUSE_SPEED_RANGE = (0.5, 5.0)
 
 BG = gui.background_color
 BLOCK = gui.block_color
@@ -255,6 +257,7 @@ class SlimWindow(ControllerWindow):
         self._mode_before_mouse = None
         self.root.after(COMBO_POLL_MS, self._poll_mouse_combo)
         controller_module.IR_MOUSE_Y_SCALE = self._ir_y_scale()
+        controller_module.MOUSE_SPEED_SCALE = self._mouse_speed()
         controller_module.OPTICAL_GYRO_HOLDOFF_SECONDS = OPTICAL_GYRO_HOLDOFF
         controller_module.OPTICAL_GYRO_RELEASE_CALLBACK = self._on_gyro_takeover
 
@@ -408,6 +411,30 @@ class SlimWindow(ControllerWindow):
                                    anchor=tk.W, justify=tk.LEFT, wraplength=p(600))
         self._mode_hint.pack(fill=tk.X, pady=(p(6), 0))
 
+        # Mouse settings: shown only in Mouse mode, right under the mode buttons.
+        self._mouse_frame = tk.Frame(f, bg=BG)
+        tk.Label(self._mouse_frame, text="MOUSE", font=self._font(10), bg=BG, fg=DIM,
+                 anchor=tk.W).pack(fill=tk.X, pady=(p(12), p(4)))
+        self._mouse_speed_var = tk.DoubleVar(value=self._mouse_speed())
+        self._ir_y_var = tk.DoubleVar(value=self._ir_y_scale())
+        for label, var, rng, command in (
+                ("Mouse speed", self._mouse_speed_var, MOUSE_SPEED_RANGE, self._on_mouse_speed_changed),
+                ("Sensor up/down speed", self._ir_y_var, IR_Y_SCALE_RANGE, self._on_ir_y_changed)):
+            srow = tk.Frame(self._mouse_frame, bg=BG)
+            srow.pack(fill=tk.X)
+            tk.Label(srow, text=label, font=self._font(10), bg=BG, fg=TEXT, width=18,
+                     anchor=tk.W).pack(side=tk.LEFT)
+            tk.Scale(srow, from_=rng[0], to=rng[1], resolution=0.1, orient=tk.HORIZONTAL,
+                     variable=var, command=command, length=p(260), bg=BG, fg=TEXT,
+                     troughcolor=GRAY, highlightthickness=0, bd=0, activebackground=ACCENT,
+                     font=self._font(9)).pack(side=tk.LEFT, padx=(p(10), 0))
+        tk.Label(self._mouse_frame,
+                 text="Mouse speed changes the gyro and the Joy-Con sensor together. Raise sensor "
+                      "up/down speed if sliding up/down is slower than left/right. After you lift "
+                      "the Joy-Con, the gyro takes over after 1 second, with a quick buzz.",
+                 font=self._font(9, bold=False), bg=BG, fg=DIM, anchor=tk.W, justify=tk.LEFT,
+                 wraplength=p(600)).pack(fill=tk.X)
+
         # Gyro
         self._section("GYRO")
         grow = tk.Frame(f, bg=BG)
@@ -417,21 +444,6 @@ class SlimWindow(ControllerWindow):
         self._calib_label = tk.Label(grow, text="Put the controllers down on a flat surface first.",
                                      font=self._font(9, bold=False), bg=BG, fg=DIM, anchor=tk.W)
         self._calib_label.pack(side=tk.LEFT, padx=(p(10), 0))
-
-        # Mouse (optical sensor)
-        self._section("MOUSE (JOY-CON SENSOR)")
-        mrow = tk.Frame(f, bg=BG)
-        mrow.pack(fill=tk.X)
-        tk.Label(mrow, text="Up/down speed", font=self._font(10), bg=BG, fg=TEXT).pack(side=tk.LEFT)
-        self._ir_y_var = tk.DoubleVar(value=self._ir_y_scale())
-        tk.Scale(mrow, from_=IR_Y_SCALE_RANGE[0], to=IR_Y_SCALE_RANGE[1], resolution=0.1,
-                 orient=tk.HORIZONTAL, variable=self._ir_y_var, command=self._on_ir_y_changed,
-                 length=p(220), bg=BG, fg=TEXT, troughcolor=GRAY, highlightthickness=0, bd=0,
-                 activebackground=ACCENT, font=self._font(9)).pack(side=tk.LEFT, padx=(p(10), 0))
-        tk.Label(f, text="Raise it if up/down moves slower than left/right. After you lift the "
-                         "Joy-Con, the gyro takes over after 1 second, with a quick buzz.",
-                 font=self._font(9, bold=False), bg=BG, fg=DIM, anchor=tk.W, justify=tk.LEFT,
-                 wraplength=p(600)).pack(fill=tk.X)
 
         # Extras
         self._section("OTHER")
@@ -626,6 +638,15 @@ class SlimWindow(ControllerWindow):
         if self._slim_busy:
             hint = "Switching mode..."
         self._mode_hint.config(text=hint)
+        frame = getattr(self, "_mouse_frame", None)
+        if frame is not None:
+            show = current == "Mouse"
+            if show and not frame.winfo_manager():
+                frame.pack(fill=tk.X, after=self._mode_hint)
+                self._fit_slim_window()
+            elif not show and frame.winfo_manager():
+                frame.pack_forget()
+                self._fit_slim_window()
 
     def _on_mode_clicked(self, name):
         if self._slim_busy or name == self._current_mode():
@@ -818,14 +839,30 @@ class SlimWindow(ControllerWindow):
             value = IR_Y_SCALE_DEFAULT
         return min(IR_Y_SCALE_RANGE[1], max(IR_Y_SCALE_RANGE[0], value))
 
+    def _mouse_speed(self):
+        try:
+            value = float(CONFIG.profiles.get(PLAY_PROFILE, {}).get("slim_mouse_speed", MOUSE_SPEED_DEFAULT))
+        except (TypeError, ValueError):
+            value = MOUSE_SPEED_DEFAULT
+        return min(MOUSE_SPEED_RANGE[1], max(MOUSE_SPEED_RANGE[0], value))
+
+    def _on_mouse_speed_changed(self, _value=None):
+        value = round(float(self._mouse_speed_var.get()), 1)
+        controller_module.MOUSE_SPEED_SCALE = value
+        CONFIG.profiles.setdefault(PLAY_PROFILE, {})["slim_mouse_speed"] = value
+        self._save_soon()
+
+    def _save_soon(self):
+        """Save once a slider has been still for a moment."""
+        if getattr(self, "_ir_save_job", None):
+            self.root.after_cancel(self._ir_save_job)
+        self._ir_save_job = self.root.after(800, CONFIG.save_config)
+
     def _on_ir_y_changed(self, _value=None):
         value = round(float(self._ir_y_var.get()), 1)
         controller_module.IR_MOUSE_Y_SCALE = value
         CONFIG.profiles.setdefault(PLAY_PROFILE, {})["slim_ir_y_scale"] = value
-        # Save once the slider has been still for a moment.
-        if getattr(self, "_ir_save_job", None):
-            self.root.after_cancel(self._ir_save_job)
-        self._ir_save_job = self.root.after(800, CONFIG.save_config)
+        self._save_soon()
 
     def _sync_cemuhook(self):
         """The motion server for Dolphin runs only in Wii mode; the mouse-side

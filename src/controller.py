@@ -1664,6 +1664,8 @@ OPTICAL_GYRO_RELEASE_CALLBACK = None
 #   mouse (optical sensor or gyro) is only a scroll wheel, and the optical
 #   sensor's own up/down stick scroll is off so it doesn't scroll twice.
 MOUSE_SIDE_STICK_SCROLL = False
+# MOUSE_SPEED_SCALE: multiplies pointer speed from the gyro and the optical sensor.
+MOUSE_SPEED_SCALE = 1.0
 
 
 def _is_mouse_side(controller):
@@ -1750,6 +1752,12 @@ def _collect_interpolation_sources(controller):
                 except Exception:
                     logger.debug("Optical-to-gyro callback failed", exc_info=True)
         controller._optical_gyro_gated = gated
+
+    if MOUSE_SPEED_SCALE != 1.0:
+        gyro_vx *= MOUSE_SPEED_SCALE
+        gyro_vy *= MOUSE_SPEED_SCALE
+        other_vx *= MOUSE_SPEED_SCALE
+        other_vy *= MOUSE_SPEED_SCALE
 
     return (gyro_active, other_active, gyro_vx, gyro_vy,
             other_vx, other_vy, raw_mouse)
