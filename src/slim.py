@@ -106,6 +106,7 @@ import controller as controller_module
 import controller_art
 import virtual_wiimote
 import dolphin_wii
+import romm_remote
 import slim_updater
 import discoverer
 from gui import ControllerWindow, CONFIG
@@ -136,7 +137,7 @@ discoverer.CHIP_ONLY = True
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.18"
+SLIM_VERSION_NUMBER = "1.19"
 CHIP_NAME = "ESP32-S3 N16R8"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
@@ -267,6 +268,50 @@ def _clean_profile(profile, mouse, wii=False):
                 scope["srr_mapping"] = "Default"
 
 
+class _RommWindow:
+    """What romm_remote may ask of this app's window."""
+
+    def __init__(self, window):
+        self.w = window
+
+    def current_mode(self):
+        return self.w._current_mode()
+
+    def busy(self):
+        return bool(self.w._slim_busy)
+
+    def switch(self, name):
+        self.w._on_mode_clicked(name)
+
+    def missing_driver(self, name):
+        """The driver this mode still needs, so a game's start is never held up by an install question.
+
+        These are the same checks the mode buttons make before they ask."""
+        if name in romm_remote.USBIP_MODES:
+            status = gui.get_usbip_status()
+            ready = status.installed or (status.unknown and os.path.exists("C:\\Program Files\\USBip\\usbip.exe"))
+            return None if ready else "USBIP"
+        status = gui.get_winuhid_status()
+        ready = status.installed or (status.unknown and gui.verify_winuhid_runtime(attempts=2))
+        return None if ready and virtual_wiimote.driver_available() else "WinUHid"
+
+    def remember(self, name):
+        play = CONFIG.profiles[PLAY_PROFILE]
+        if name is None:
+            play.pop(romm_remote.START_KEY, None)
+        else:
+            play[romm_remote.START_KEY] = name
+
+    def left_in_mouse(self, previous):
+        """Mouse mode was turned on by hand: leave it, but come back from it to the user's own mode."""
+        self.w._mode_before_mouse = previous
+        SlimWindow._set_start_mode(CONFIG.profiles[PLAY_PROFILE], previous)
+
+    def players(self):
+        return sum(1 for vc in (getattr(self.w, "current_controllers", None) or [])
+                   if vc is not None and getattr(vc, "controllers", None))
+
+
 class SlimWindow(ControllerWindow):
     # ------------------------------------------------------------------ setup
     def init_interface(self):
@@ -288,6 +333,11 @@ class SlimWindow(ControllerWindow):
         self._combo_holds = {}
         self._mode_before_mouse = None
         self.root.after(COMBO_POLL_MS, self._poll_mouse_combo)
+        self._romm = romm_remote.RommRemote(LOG_DIR, _RommWindow(self), MODE_ORDER, SLIM_VERSION_NUMBER)
+        self._romm.announce(romm_remote.start_command(APP_ROOT, HERE), APP_ROOT)
+        self.root.after(1500, self._poll_romm)
+        if "--background" in sys.argv:  # started by RomM TV, which stays in front
+            self.root.after(300, self.root.iconify)
         controller_module.IR_MOUSE_Y_SCALE = self._ir_y_scale()
         controller_module.MOUSE_SPEED_SCALE = self._mouse_speed()
         controller_module.OPTICAL_GYRO_HOLDOFF_SECONDS = OPTICAL_GYRO_HOLDOFF
@@ -305,6 +355,8 @@ class SlimWindow(ControllerWindow):
             _clean_profile(CONFIG.profiles[name], mouse, wii)
         # Open in the last game mode (Wii included), never in Mouse mode.
         play = CONFIG.profiles[PLAY_PROFILE]
+        # Closed while RomM TV had picked the mode: open in the user's own one.
+        self._set_start_mode(play, play.pop(romm_remote.START_KEY, None))
         driver = play.get("driver_type") or "USBIP"
         emu = play.get("simulation_mode") or "PS5"
         if (driver, emu) not in GAME_MODES.values():
@@ -745,6 +797,25 @@ class SlimWindow(ControllerWindow):
             except Exception:
                 logger.exception("Disconnect failed")
 
+    # --------------------------------------------------------------- RomM TV
+    @staticmethod
+    def _set_start_mode(play, name):
+        """Make `name` the mode this app opens in."""
+        if name in GAME_MODES:
+            play["driver_type"], play["simulation_mode"] = GAME_MODES[name]
+        if name in GAME_MODES or name in ("Wii", "Wii Real"):
+            play["slim_start_in_wii"] = name == "Wii"
+            play["slim_start_mode"] = "Wii Real" if name == "Wii Real" else None
+
+    def _poll_romm(self):
+        if getattr(self, "is_quitting", False):
+            return
+        try:
+            self._romm.poll()
+        except Exception:
+            logger.exception("RomM TV link failed")
+        self.root.after(romm_remote.POLL_MS, self._poll_romm)
+
     # ------------------------------------------------------------------- mode
     def _current_mode(self):
         active = getattr(CONFIG, "active_profile", "")
@@ -901,6 +972,8 @@ class SlimWindow(ControllerWindow):
             logger.exception("Virtual Wii Remote update failed")
 
     def on_quit(self, *args, **kwargs):
+        if getattr(self, "_romm", None) is not None:
+            self._romm.close()
         manager = getattr(self, "_wiimotes", None)
         if manager is not None:
             try:

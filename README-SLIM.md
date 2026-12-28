@@ -46,6 +46,14 @@ Notes:
 - Motion comes from the right Joy-Con only, which is why Nunchuk shake is a button.
 - If you have another Xbox-style controller plugged in, it may take Dolphin's first XInput slot. If buttons don't respond, unplug it or choose the right device at the top of Dolphin's Configure window.
 
+## With RomM TV
+
+If you use the RomM TV app on this PC, it picks the mode for you: **Switch 1** while you play a Switch game, and **Xbox** in its menus and for everything else. When RomM TV closes, this app goes back to the mode you were in. RomM TV also opens this app (minimized) if it isn't open.
+
+- A mode you click yourself, or the Mouse shortcut, always wins.
+- It never asks to install a driver in the middle of this. Click **Switch 1** and **Xbox** once each by hand first, so both drivers are there.
+- To turn it off: RomM TV > **Settings** > **Joy-Con 2**.
+
 ## Before the first run
 
 1. **Quit the full Switch 2 Connect app,** and turn its **Run At Startup** off. Only one app can use the chip at a time.
@@ -98,6 +106,7 @@ Once everything works from **RUN SLIM.bat**, double-click **BUILD SLIM EXE.bat**
 
 This is a modified version of Switch 2 Connect v3.5 by TommyWabg (https://github.com/TommyWabg/Switch2Connect), released under GPL-3.0 (see LICENSE.md). Changes:
 - `src/slim.py` (new): the slim window.
+- `src/romm_remote.py` (new): lets RomM TV choose the mode while it is open.
 - `src/slim_updater.py` (new): in-app updates from this repo's main branch. When the .exe restarts itself, it starts the new .exe with a clean environment, so the new .exe doesn't look for Python in the old one's deleted unpack folder.
 - `src/dolphin_wii.py` (new): Dolphin Wii Remote + Nunchuk profiles and DSU setup.
 - `src/controller_art.py` (new): smooth Joy-Con 2 pictures drawn in each controller's own colors.
