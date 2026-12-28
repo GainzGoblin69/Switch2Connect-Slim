@@ -65,6 +65,19 @@ if __name__ == "__main__" and "--dualsense-server" in sys.argv:
 import logging
 import logging.handlers
 
+APP_ROOT = os.path.dirname(HERE)
+
+if __name__ == "__main__":
+    import slim_updater
+    if "--wait-pid" in sys.argv:
+        # Restarted by an update: let the old copy release the chip first.
+        try:
+            slim_updater.wait_for_process_exit(sys.argv[sys.argv.index("--wait-pid") + 1])
+        except (IndexError, ValueError):
+            pass
+    if not getattr(sys, "frozen", False):
+        slim_updater.apply_pending_updates(APP_ROOT)
+
 # Keep a log, so problems can be reported: %LOCALAPPDATA%\Switch 2 Connect Slim\slim.log
 LOG_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Switch 2 Connect Slim")
 try:
@@ -78,9 +91,16 @@ if sys.stderr is not None:
 logging.basicConfig(level=logging.INFO, handlers=_handlers,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
+import subprocess
+import threading
+import webbrowser
 import tkinter as tk
 
+from PIL import Image, ImageTk
+
 import gui
+import dolphin_wii
+import slim_updater
 import discoverer
 from gui import ControllerWindow, CONFIG
 
@@ -89,10 +109,14 @@ logger = logging.getLogger("slim")
 # Controllers connect only through the chip; never through the PC's Bluetooth.
 discoverer.CHIP_ONLY = True
 
-SLIM_VERSION = "Slim 1.0 (based on v3.5)"
+SLIM_VERSION_NUMBER = "1.1"
+SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
 PLAY_PROFILE = "Slim Play"
 MOUSE_PROFILE = "Slim Mouse"
+WII_PROFILE = "Slim Wii"
+# Wii mode: Xbox buttons for Dolphin, plus right Joy-Con motion over Cemuhook/DSU.
+WII_DRIVER = ("WinUHid", "Xbox One")
 
 # Mode name -> (virtual controller driver, emulation mode)
 GAME_MODES = {
@@ -101,12 +125,14 @@ GAME_MODES = {
     "PS5": ("USBIP", "PS5"),
     "Xbox": ("WinUHid", "Xbox One"),
 }
-MODE_ORDER = ["Switch 1", "Switch 2", "PS5", "Xbox", "Mouse"]
+MODE_ORDER = ["Switch 1", "Switch 2", "PS5", "Xbox", "Wii", "Mouse"]
 MODE_HINTS = {
     "Switch 1": "Joy-Cons and Pro Controller appear as Switch 1 controllers (for emulators).",
     "Switch 2": "Controllers appear as a Switch 2 Pro Controller (for emulators).",
     "PS5": "Controllers appear as a PS5 DualSense, with gyro, rumble and haptics.",
     "Xbox": "Controllers appear as an Xbox One controller.",
+    "Wii": "For Dolphin: right Joy-Con = Wii Remote, left Joy-Con = Nunchuk. "
+           "Click Set Up Dolphin once, then load the profile in Dolphin.",
     "Mouse": "Gyro moves the mouse. ZR = left click, ZL = right click, right stick also moves the mouse.",
 }
 CATEGORIES = ["xbox", "ps4", "ps5_winuhid", "ps5_usbip", "switch1", "switch2"]
@@ -121,15 +147,18 @@ GOOD = "#55CC55"
 WARN = "#FF8800"
 
 
-def _clean_profile(profile, mouse):
-    """Turn every extra mouse feature off; Mouse mode turns gyro-as-mouse on."""
+def _clean_profile(profile, mouse, wii=False):
+    """Turn every extra mouse feature off; Mouse mode turns gyro-as-mouse on and
+    Wii mode sends motion to Dolphin over Cemuhook."""
     profile["change_profile_list"] = False
     profile["profile_switching_combo"] = ""
     profile["assigned_apps"] = []
     profile["djg_enabled"] = False
     profile["gyro_control_mode"] = "Mouse"
     profile["gyro_always_active"] = bool(mouse)
-    profile["gyro_passthrough_mode"] = "Default"
+    profile["gyro_passthrough_mode"] = "Cemuhook" if wii else "Default"
+    if wii:
+        profile["driver_type"], profile["simulation_mode"] = WII_DRIVER
     stored = profile.get("mode_shift_enabled")
     stored = dict(stored) if isinstance(stored, dict) else {}
     stored["Mouse"] = True  # in Mouse mode, ZR/ZL click and the right stick moves the mouse
@@ -150,31 +179,40 @@ class SlimWindow(ControllerWindow):
     def init_interface(self):
         self._slim_frame = None
         self._slim_busy = False
+        self._update_info = None
         self._prepare_profiles()
         super().init_interface()
+        self._load_slim_images()
         self._build_slim()
         self._hide_original()
         self._fit_slim_window()
+        self._sync_cemuhook()
         self.root.title("Switch 2 Connect Slim")
         self.root.after(1000, self._slim_tick)
+        self.root.after(4000, lambda: self._check_for_updates(silent=True))
 
     def _prepare_profiles(self):
         """Create the two profiles this window uses and start in Play mode."""
-        for name, mouse in ((PLAY_PROFILE, False), (MOUSE_PROFILE, True)):
+        for name, mouse, wii in ((PLAY_PROFILE, False, False), (MOUSE_PROFILE, True, False),
+                                 (WII_PROFILE, False, True)):
             if name not in CONFIG.profiles:
                 prof = CONFIG.get_default_profile_dict()
                 prof["driver_type"] = "USBIP"
                 prof["simulation_mode"] = "PS5"
                 CONFIG.profiles[name] = prof
-            _clean_profile(CONFIG.profiles[name], mouse)
-        # Always open in Play mode, so the mouse never takes over unexpectedly.
+            _clean_profile(CONFIG.profiles[name], mouse, wii)
+        # Open in the last game mode (Wii included), never in Mouse mode.
         play = CONFIG.profiles[PLAY_PROFILE]
         driver = play.get("driver_type") or "USBIP"
         emu = play.get("simulation_mode") or "PS5"
         if (driver, emu) not in GAME_MODES.values():
             driver, emu = GAME_MODES["PS5"]
             play["driver_type"], play["simulation_mode"] = driver, emu
-        CONFIG.active_profile = PLAY_PROFILE
+        start_profile = PLAY_PROFILE
+        if play.get("slim_start_in_wii"):
+            start_profile = WII_PROFILE
+            driver, emu = WII_DRIVER
+        CONFIG.active_profile = start_profile
         CONFIG.driver_type = driver
         CONFIG.preferred_driver_type = driver
         CONFIG.simulation_mode = emu
@@ -271,14 +309,23 @@ class SlimWindow(ControllerWindow):
         tk.Label(top, text=SLIM_VERSION, font=self._font(8, bold=False), bg=BG, fg=DIM).pack(
             side=tk.LEFT, padx=(p(8), 0), pady=(p(6), 0))
 
+        # Shown only when a newer version is on GitHub.
+        self._update_bar = tk.Frame(f, bg=ACCENT, padx=p(10), pady=p(6))
+        self._update_label = tk.Label(self._update_bar, text="", font=self._font(10), bg=ACCENT, fg="#000000")
+        self._update_label.pack(side=tk.LEFT)
+        self._update_btn = self._button(self._update_bar, "Update Now", self._on_update_now)
+        self._update_btn.pack(side=tk.RIGHT)
+
         self._status_label = tk.Label(f, text="Chip: looking for the ESP32-S3...", font=self._font(10),
                                       bg=BG, fg=DIM, anchor=tk.W, justify=tk.LEFT)
         self._status_label.pack(fill=tk.X, pady=(p(6), 0))
 
-        # Controllers
-        self._section("CONTROLLERS")
-        self._controllers_box = tk.Frame(f, bg=BLOCK, padx=p(10), pady=p(8))
-        self._controllers_box.pack(fill=tk.X)
+        # Players
+        self._section("PLAYERS")
+        self._players_row = tk.Frame(f, bg=BG)
+        self._players_row.pack(fill=tk.X)
+        self._players_hint = tk.Label(f, text="", font=self._font(9, bold=False), bg=BG, fg=DIM, anchor=tk.W)
+        self._players_hint.pack(fill=tk.X, pady=(p(4), 0))
         self._render_controllers()
 
         # Mode
@@ -291,7 +338,7 @@ class SlimWindow(ControllerWindow):
             b.pack(side=tk.LEFT, padx=(0, p(6)))
             self._mode_buttons[name] = b
         self._mode_hint = tk.Label(f, text="", font=self._font(9, bold=False), bg=BG, fg=DIM,
-                                   anchor=tk.W, justify=tk.LEFT, wraplength=p(520))
+                                   anchor=tk.W, justify=tk.LEFT, wraplength=p(600))
         self._mode_hint.pack(fill=tk.X, pady=(p(6), 0))
 
         # Gyro
@@ -308,13 +355,16 @@ class SlimWindow(ControllerWindow):
         self._section("OTHER")
         orow = tk.Frame(f, bg=BG)
         orow.pack(fill=tk.X)
-        self._button(orow, "Chip Firmware...", self._on_chip_firmware).pack(side=tk.LEFT)
+        self._button(orow, "Set Up Dolphin", self._on_setup_dolphin).pack(side=tk.LEFT)
+        self._button(orow, "Chip Firmware...", self._on_chip_firmware).pack(side=tk.LEFT, padx=(p(6), 0))
+        self._check_btn = self._button(orow, "Check for Updates", lambda: self._check_for_updates(silent=False))
+        self._check_btn.pack(side=tk.LEFT, padx=(p(6), 0))
         self._button(orow, "Open Log", self._on_open_log).pack(side=tk.LEFT, padx=(p(6), 0))
         self._startup_var = tk.BooleanVar(value=bool(getattr(CONFIG, "open_when_startup", False)))
-        tk.Checkbutton(orow, text="Start with Windows", variable=self._startup_var,
+        tk.Checkbutton(f, text="Start with Windows", variable=self._startup_var,
                        command=self._on_startup_toggled, font=self._font(10), bg=BG, fg=TEXT,
                        selectcolor=GRAY, activebackground=BG, activeforeground=TEXT,
-                       highlightthickness=0, bd=0).pack(side=tk.LEFT, padx=(p(14), 0))
+                       highlightthickness=0, bd=0, anchor=tk.W).pack(fill=tk.X, pady=(p(8), 0))
 
         self._refresh_mode_buttons()
 
@@ -358,42 +408,93 @@ class SlimWindow(ControllerWindow):
             logger.debug("slim tick failed", exc_info=True)
         self.root.after(1000, self._slim_tick)
 
+    # ---------------------------------------------------------------- players
+    def _load_slim_images(self):
+        """Controller pictures from the original app, sized for the player cards."""
+        self._slim_images = {}
+        files = {
+            "pair": "joycon2leftandright.png",
+            "left": "joycon2left.png", "right": "joycon2right.png",
+            "left_h": "joycon2left_sideway.png", "right_h": "joycon2right_sideway.png",
+            "pro": "procontroller2.png", "gc": "nsogamecubecontroller.png",
+        }
+        for key, name in files.items():
+            try:
+                img = Image.open(gui.get_resource("images/" + name))
+                w, h = img.size
+                scale = gui.scaling_factor * 0.85
+                img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
+                self._slim_images[key] = ImageTk.PhotoImage(img, master=self.root)
+            except Exception:
+                logger.warning("Could not load controller picture %s", name, exc_info=True)
+
+    def _image_for(self, vc):
+        imgs = getattr(self, "_slim_images", {})
+        try:
+            horizontal = getattr(vc, "hold_mode", "Vertical") == "Horizontal"
+            if not vc.is_single():
+                return imgs.get("pair")
+            if vc.is_single_joycon_right():
+                return imgs.get("right_h" if horizontal else "right")
+            if vc.is_single_joycon_left():
+                return imgs.get("left_h" if horizontal else "left")
+            pid = getattr(vc.controllers[0].controller_info, "product_id", 0)
+            if pid == gui.NSO_GAMECUBE_CONTROLLER_PID:
+                return imgs.get("gc")
+        except Exception:
+            logger.debug("controller picture choice failed", exc_info=True)
+        return imgs.get("pro")
+
+    @staticmethod
+    def _battery_text(vc):
+        levels = []
+        for c in getattr(vc, "controllers", None) or []:
+            v = getattr(c, "battery_voltage", None) if c is not None else None
+            if v is not None:
+                levels.append("High" if v > 3.25 else "Medium" if v > 3.125 else "Low")
+        if not levels:
+            return ""
+        if len(levels) == 2:
+            return f"L {levels[0]} / R {levels[1]}"
+        return f"Battery {levels[0]}"
+
     def _render_controllers(self):
-        box = getattr(self, "_controllers_box", None)
-        if box is None:
+        row = getattr(self, "_players_row", None)
+        if row is None:
             return
-        for w in box.winfo_children():
+        for w in row.winfo_children():
             w.destroy()
-        vcs = [vc for vc in (getattr(self, "current_controllers", None) or [])]
-        shown = 0
-        for index, vc in enumerate(vcs):
-            if vc is None or not getattr(vc, "controllers", None):
+        p = self._px
+        vcs = list(getattr(self, "current_controllers", None) or [])
+        connected = 0
+        for index in range(4):
+            vc = vcs[index] if index < len(vcs) else None
+            live = vc is not None and bool(getattr(vc, "controllers", None))
+            card = tk.Frame(row, bg=BLOCK, width=p(150), height=p(196),
+                            highlightthickness=2 if live else 0, highlightbackground=ACCENT)
+            card.pack(side=tk.LEFT, padx=(0, p(8)))
+            card.pack_propagate(False)
+            tk.Label(card, text=f"P{index + 1}", font=self._font(12), bg=BLOCK,
+                     fg=TEXT if live else DIM).pack(pady=(p(6), 0))
+            if not live:
+                tk.Label(card, text="Empty", font=self._font(9, bold=False), bg=BLOCK,
+                         fg="#707070").pack(expand=True)
                 continue
-            shown += 1
-            names, batteries = [], []
-            for c in vc.controllers:
-                if c is None:
-                    continue
-                pid = getattr(getattr(c, "controller_info", None), "product_id", None)
-                names.append(gui.CONTROLER_NAMES.get(pid, "Controller"))
-                v = getattr(c, "battery_voltage", None)
-                if v is not None:
-                    batteries.append("High" if v > 3.25 else "Medium" if v > 3.125 else "Low")
-            row = tk.Frame(box, bg=BLOCK)
-            row.pack(fill=tk.X, pady=self._px(2))
-            text = f"P{index + 1}   " + " + ".join(names)
-            if batteries:
-                text += "    Battery: " + " / ".join(batteries)
-            tk.Label(row, text=text, font=self._font(10), bg=BLOCK, fg=TEXT, anchor=tk.W).pack(
-                side=tk.LEFT, fill=tk.X, expand=True)
-            b = self._button(row, "Disconnect", lambda i=index: self._on_disconnect(i))
-            b.config(font=self._font(9), pady=self._px(2))
-            b.pack(side=tk.RIGHT)
-        if not shown:
-            tk.Label(box, text="No controllers. Press a button on a paired controller,\n"
-                               "or hold SYNC to pair a new one.",
-                     font=self._font(10, bold=False), bg=BLOCK, fg=DIM, justify=tk.LEFT,
-                     anchor=tk.W).pack(fill=tk.X)
+            connected += 1
+            img = self._image_for(vc)
+            if img is not None:
+                tk.Label(card, image=img, bg=BLOCK).pack(expand=True)
+            else:
+                tk.Label(card, text="Controller", font=self._font(10), bg=BLOCK, fg=TEXT).pack(expand=True)
+            tk.Label(card, text=self._battery_text(vc), font=self._font(8, bold=False), bg=BLOCK,
+                     fg=DIM).pack()
+            b = self._button(card, "Disconnect", lambda i=index: self._on_disconnect(i))
+            b.config(font=self._font(8), pady=p(1))
+            b.pack(pady=(p(2), p(6)))
+        hint = getattr(self, "_players_hint", None)
+        if hint is not None:
+            hint.config(text="" if connected else
+                        "Press a button on a paired controller, or hold SYNC to pair a new one.")
 
     def _on_disconnect(self, index):
         blocks = getattr(self, "players_info", None) or []
@@ -412,8 +513,11 @@ class SlimWindow(ControllerWindow):
 
     # ------------------------------------------------------------------- mode
     def _current_mode(self):
-        if getattr(CONFIG, "active_profile", "") == MOUSE_PROFILE:
+        active = getattr(CONFIG, "active_profile", "")
+        if active == MOUSE_PROFILE:
             return "Mouse"
+        if active == WII_PROFILE:
+            return "Wii"
         current = (getattr(CONFIG, "driver_type", ""), getattr(CONFIG, "simulation_mode", ""))
         for name, pair in GAME_MODES.items():
             if pair == current:
@@ -429,10 +533,9 @@ class SlimWindow(ControllerWindow):
             b.config(bg=ACCENT if name == current else GRAY,
                      state=tk.DISABLED if self._slim_busy else tk.NORMAL,
                      disabledforeground="#DDDDDD")
-        play = CONFIG.profiles.get(PLAY_PROFILE, {})
         if current == "Mouse":
-            base = next((n for n, pair in GAME_MODES.items()
-                         if pair == (play.get("driver_type"), play.get("simulation_mode"))), "PS5")
+            base = {v: k for k, v in GAME_MODES.items()}.get(
+                (getattr(CONFIG, "driver_type", ""), getattr(CONFIG, "simulation_mode", "")), "Xbox")
             hint = MODE_HINTS["Mouse"] + f" Other buttons still act as {base}."
         else:
             hint = MODE_HINTS.get(current, "")
@@ -449,31 +552,43 @@ class SlimWindow(ControllerWindow):
         try:
             if name == "Mouse":
                 self._enter_mouse_mode()
+            elif name == "Wii":
+                self._enter_wii_mode()
             else:
                 self._enter_game_mode(*GAME_MODES[name])
         except Exception:
             logger.exception("Mode switch to %s failed", name)
             self.show_centered_message("Mode switch failed",
-                                       f"Could not switch to {name}. Check the log for details.")
+                                       f"Could not switch to {name}. Click Open Log for details.")
         finally:
             self._slim_busy = False
             self._sync_profiles_to_actual()
+            self._sync_cemuhook()
             self._refresh_mode_buttons()
 
     def _enter_game_mode(self, driver, emu):
         play = CONFIG.profiles[PLAY_PROFILE]
         play["driver_type"], play["simulation_mode"] = driver, emu
+        play["slim_start_in_wii"] = False
         if CONFIG.active_profile != PLAY_PROFILE:
-            # Leaving Mouse mode. Keep Mouse on the same driver so the virtual
-            # controller is reused, then switch back to Play.
-            mouse = CONFIG.profiles[MOUSE_PROFILE]
-            mouse["driver_type"], mouse["simulation_mode"] = (
-                getattr(CONFIG, "driver_type", driver), getattr(CONFIG, "simulation_mode", emu))
+            # Leaving Mouse or Wii mode. Point Mouse at the current driver so the
+            # virtual controller is reused, then switch back to Play.
+            if CONFIG.active_profile == MOUSE_PROFILE:
+                mouse = CONFIG.profiles[MOUSE_PROFILE]
+                mouse["driver_type"], mouse["simulation_mode"] = (
+                    getattr(CONFIG, "driver_type", driver), getattr(CONFIG, "simulation_mode", emu))
             self.switch_to_profile(PLAY_PROFILE)
         else:
             # Installs a missing driver if needed (asks first), then recreates the
             # virtual controllers under the new driver and mode.
             self.apply_profile_switch()
+
+    def _enter_wii_mode(self):
+        wii = CONFIG.profiles[WII_PROFILE]
+        wii["driver_type"], wii["simulation_mode"] = WII_DRIVER
+        self.switch_to_profile(WII_PROFILE)
+        if CONFIG.active_profile == WII_PROFILE:
+            CONFIG.profiles[PLAY_PROFILE]["slim_start_in_wii"] = True
 
     def _enter_mouse_mode(self):
         # Mouse mode keeps the current driver and controller type, so nothing is
@@ -491,12 +606,24 @@ class SlimWindow(ControllerWindow):
         if active in (PLAY_PROFILE, MOUSE_PROFILE):
             prof = CONFIG.profiles[active]
             prof["driver_type"], prof["simulation_mode"] = actual
-        if active == PLAY_PROFILE and actual not in GAME_MODES.values():
-            logger.warning("Running mode %s is not one of the slim modes", actual)
+        elif active == WII_PROFILE and actual != WII_DRIVER:
+            # The Xbox driver couldn't be used, so Wii mode didn't happen.
+            logger.warning("Wii mode needs the WinUHid Xbox driver; running %s instead", actual)
+            CONFIG.profiles[PLAY_PROFILE]["slim_start_in_wii"] = False
         try:
             CONFIG.save_config()
         except Exception:
             logger.debug("save failed", exc_info=True)
+
+    def _sync_cemuhook(self):
+        """The motion server for Dolphin runs only in Wii mode."""
+        try:
+            if getattr(CONFIG, "active_profile", "") == WII_PROFILE:
+                gui.cemuhook_server.start()
+            else:
+                gui.cemuhook_server.stop()
+        except Exception:
+            logger.exception("Could not start or stop the Cemuhook motion server")
 
     # ------------------------------------------------------------------- gyro
     def _on_calibrate(self):
@@ -544,6 +671,153 @@ class SlimWindow(ControllerWindow):
     def _on_startup_toggled(self):
         self.update_startup_setting(bool(self._startup_var.get()))
 
+    # ---------------------------------------------------------------- dolphin
+    def _on_setup_dolphin(self):
+        if not self.ask_centered_yes_no(
+                "Set Up Dolphin",
+                "This adds Wii Remote + Nunchuk profiles for players 1-4 to Dolphin, and adds "
+                "this app as a motion source.\n\nClose Dolphin first, or it will undo the motion "
+                "setting when it closes.\n\nContinue?"):
+            return
+        try:
+            folders = dolphin_wii.install_profiles()
+        except Exception:
+            logger.exception("Dolphin setup failed")
+            self.show_centered_message("Set Up Dolphin", "Setup failed. Click Open Log for details.")
+            return
+        if not folders:
+            self.show_centered_message(
+                "Set Up Dolphin",
+                "Dolphin's settings folder wasn't found. Open Dolphin once, close it, and "
+                "click Set Up Dolphin again.")
+            return
+        self.show_centered_message(
+            "Set Up Dolphin",
+            "Done. In Dolphin:\n\n"
+            "1. Click Controllers. Set Wii Remote 1 to Emulated Wii Remote, then click Configure.\n"
+            "2. Under Profile, choose \"Switch2Connect Wii P1\" and click Load. Click Close.\n"
+            "3. Use P2-P4 the same way for more players.\n\n"
+            "Switch this app to Wii mode before you play. Press R to recenter the pointer.")
+
+    # ---------------------------------------------------------------- updates
+    def _check_for_updates(self, silent):
+        if getattr(self, "_update_checking", False):
+            return
+        self._update_checking = True
+        if not silent:
+            self._check_btn.config(text="Checking...", state=tk.DISABLED)
+        result = {}
+
+        def work():
+            try:
+                result["latest"] = slim_updater.latest_release()
+            except Exception as exc:
+                result["error"] = exc
+
+        def finish():
+            self._update_checking = False
+            self._check_btn.config(text="Check for Updates", state=tk.NORMAL)
+            if "error" in result:
+                logger.warning("Update check failed: %s", result["error"])
+                if not silent:
+                    self.show_centered_message("Check for Updates",
+                                               "Couldn't reach GitHub. Check your internet connection.")
+                return
+            latest = result.get("latest")
+            current = slim_updater.parse_version(SLIM_VERSION_NUMBER)
+            if latest and latest[1] > current:
+                self._update_info = latest
+                self._update_label.config(text=f"Version {latest[0].lstrip('vV')} is available.")
+                self._update_btn.config(text="Update Now", state=tk.NORMAL)
+                if not self._update_bar.winfo_ismapped():
+                    self._update_bar.pack(fill=tk.X, pady=(self._px(8), 0), after=self._update_bar.master.winfo_children()[0])
+                self._fit_slim_window()
+            elif not silent:
+                self.show_centered_message("Check for Updates",
+                                           f"You have the newest version ({SLIM_VERSION_NUMBER}).")
+
+        def poll():
+            if thread.is_alive():
+                self.root.after(300, poll)
+            else:
+                finish()
+
+        thread = threading.Thread(target=work, name="slim-update-check", daemon=True)
+        thread.start()
+        self.root.after(300, poll)
+
+    def _on_update_now(self):
+        info = self._update_info
+        if not info:
+            return
+        tag = info[0]
+        if getattr(sys, "frozen", False):
+            # The .exe can't replace itself; send the user to the download page.
+            webbrowser.open(f"{slim_updater.REPO_URL}/releases")
+            return
+        if not self.ask_centered_yes_no(
+                "Update", f"Update to version {tag.lstrip('vV')} now? The app will restart, "
+                          "and your settings are kept."):
+            return
+        self._update_btn.config(text="Updating...", state=tk.DISABLED)
+        self._update_label.config(text="Downloading the update...")
+        result = {}
+
+        def work():
+            try:
+                outcome = slim_updater.download_and_install(tag, APP_ROOT)
+                result["outcome"] = outcome
+                if outcome["requirements_changed"]:
+                    self._update_status_text = "Installing new libraries..."
+                    proc = subprocess.run(
+                        [sys.executable, "-m", "pip", "install", "-r",
+                         os.path.join(APP_ROOT, "requirements-slim.txt")],
+                        cwd=APP_ROOT, capture_output=True, text=True,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    if proc.returncode != 0:
+                        logger.error("pip install after update failed:\n%s\n%s", proc.stdout, proc.stderr)
+                        result["pip_failed"] = True
+            except Exception as exc:
+                logger.exception("Update failed")
+                result["error"] = exc
+
+        def finish():
+            if "error" in result:
+                self._update_btn.config(text="Update Now", state=tk.NORMAL)
+                self._update_label.config(text="The update failed.")
+                self.show_centered_message("Update", f"The update failed: {result['error']}\n\n"
+                                                     "Click Open Log for details.")
+                return
+            if result.get("pip_failed"):
+                self.show_centered_message(
+                    "Update", "The update was downloaded, but new libraries didn't install. "
+                              "Run SETUP SLIM.bat after the app closes.")
+            self._restart_app()
+
+        def poll():
+            text = getattr(self, "_update_status_text", None)
+            if text:
+                self._update_label.config(text=text)
+            if thread.is_alive():
+                self.root.after(300, poll)
+            else:
+                finish()
+
+        thread = threading.Thread(target=work, name="slim-update", daemon=True)
+        thread.start()
+        self.root.after(300, poll)
+
+    def _restart_app(self):
+        """Start the new version (it waits for this one to close), then quit."""
+        try:
+            subprocess.Popen(
+                [sys.executable, os.path.join(HERE, "slim.py"), "--wait-pid", str(os.getpid())],
+                cwd=APP_ROOT, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        except Exception:
+            logger.exception("Could not restart the app")
+            self.show_centered_message("Update", "Updated. Close the app and start it again.")
+            return
+        self.on_quit()
 
 if __name__ == "__main__":
     gui.disable_power_throttling()

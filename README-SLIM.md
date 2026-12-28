@@ -3,17 +3,45 @@
 A stripped-down window for Switch 2 Connect v3.5. It's for playing with the ESP32-S3 chip only.
 
 It has:
+- **Players P1-P4.** Each connected controller shows its picture and battery, with a Disconnect button.
 - **Chip status.** Controllers connect only through the chip. The PC's own Bluetooth is never used, even if it's on.
 - **Connected controllers**, each with a Disconnect button.
-- **Mode:** Switch 1, Switch 2, PS5, Xbox, or Mouse.
+- **Mode:** Switch 1, Switch 2, PS5, Xbox, Wii, or Mouse.
   - Switch 1, Switch 2 and PS5 use the USBIP driver.
   - Xbox switches to the WinUHid driver automatically. If WinUHid isn't installed, the app offers to install it.
+  - Wii is for the Dolphin emulator. The right Joy-Con is the Wii Remote and the left Joy-Con is the Nunchuk. See "Wii mode in Dolphin" below.
   - Mouse turns the gyro into a mouse: ZR is left click, ZL is right click, and the right stick also moves the mouse. The other buttons keep working as the controller type you were using. Click another mode to leave Mouse mode.
 - **Calibrate Gyro.** Put the controllers down on a flat surface, click the button, and don't touch them for about 8 seconds.
+- **Check for Updates.** The app also checks by itself when it starts. When a new version is out, click **Update Now**: it downloads the new version, keeps your settings, and restarts.
 - **Chip Firmware...** opens the original firmware install and repair window.
 - **Start with Windows** and **Open Log**.
 
-The app always opens in your last game mode, never in Mouse mode.
+The app opens in your last game mode (Wii included), never in Mouse mode.
+
+## Wii mode in Dolphin
+
+1. Close Dolphin. In this app, click **Set Up Dolphin** once. It adds four Dolphin profiles ("Switch2Connect Wii P1" to "P4") and adds this app as a motion source in Dolphin.
+2. In this app, click **Wii**. Wii mode uses the WinUHid Xbox driver, so the app offers to install it if it's missing.
+3. In Dolphin, click **Controllers**. Set **Wii Remote 1** to **Emulated Wii Remote** and click **Configure**. Under **Profile**, choose **Switch2Connect Wii P1**, click **Load**, then **Close**. Use P2-P4 for more players.
+
+Buttons:
+
+| Wii | Joy-Con |
+|---|---|
+| A | A |
+| B | ZR |
+| 1 / 2 | Y / X |
+| - / + / Home | - / + / Home |
+| D-pad | left Joy-Con arrows, or right stick |
+| Shake Wii Remote | B |
+| Pointer, tilt, swing | move the right Joy-Con (R recenters the pointer) |
+| Nunchuk stick | left stick |
+| Nunchuk C / Z | L / ZL |
+| Shake Nunchuk | click the left stick |
+
+Notes:
+- Motion comes from the right Joy-Con only, which is why Nunchuk shake is a button.
+- If you have another Xbox-style controller plugged in, it may take Dolphin's first XInput slot. If buttons don't respond, unplug it or choose the right device at the top of Dolphin's Configure window.
 
 ## Before the first run
 
@@ -33,6 +61,10 @@ Settings are saved in `config.yaml` in this folder. That's separate from the ful
 
 Click **Open Log** and send `slim.log`, or copy the text from the console window. Also say what you clicked and what happened.
 
+## Updating
+
+Updates come from https://github.com/GainzGoblin69/Switch2Connect-Slim. Each version is a tag (v1.1, v1.2, ...). The updater keeps `config.yaml` and the `.venv` folder. If a new version needs new libraries, it installs them before restarting. The .exe version can't update itself; it opens the download page instead.
+
 ## Making an .exe (optional, later)
 
 Once everything works from **RUN SLIM.bat**, double-click **BUILD SLIM EXE.bat** to make `dist\Switch2Connect_Slim.exe`. It runs without Python.
@@ -40,7 +72,9 @@ Once everything works from **RUN SLIM.bat**, double-click **BUILD SLIM EXE.bat**
 ## What was changed from v3.5 (GPL-3.0 notice)
 
 This is a modified version of Switch 2 Connect v3.5 by TommyWabg (https://github.com/TommyWabg/Switch2Connect), released under GPL-3.0 (see LICENSE.md). Changes:
-- `src/slim.py` (new): the slim window. It reuses the original engine and hides the original window.
+- `src/slim.py` (new): the slim window.
+- `src/slim_updater.py` (new): in-app updates from this repo's version tags.
+- `src/dolphin_wii.py` (new): Dolphin Wii Remote + Nunchuk profiles and DSU setup. It reuses the original engine and hides the original window.
 - `src/discoverer.py`: adds a chip-only option. When the chip isn't available, it waits and looks for the chip again instead of using the PC's Bluetooth.
 - `src/discoverer.py`, `src/controller.py`: PyBluez is now optional, because only the PC-Bluetooth route uses it.
 - New files: `requirements-slim.txt`, `SETUP SLIM.bat`, `RUN SLIM.bat`, `BUILD SLIM EXE.bat` and this README.
