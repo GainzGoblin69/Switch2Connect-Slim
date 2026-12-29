@@ -6,6 +6,7 @@ Hold **C** (right Joy-Con) or **Capture** (left Joy-Con), then press **SL + SR**
 - Each Joy-Con remembers sideways or upright for next time.
 - In Switch 1 mode the game decides how a single Joy-Con is held, so the hotkey only splits and joins.
 - While C or Capture is held, the 3-second SL + SR holds (Mouse, Nunchuk) don't start.
+- C and Capture are only for this hotkey: they don't send anything to the game or PC (no screenshot, no gyro calibration). Use the app's Calibrate Gyro button to calibrate.
 
 # Switch 2 Connect Slim
 

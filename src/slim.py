@@ -137,7 +137,7 @@ discoverer.CHIP_ONLY = True
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.20"
+SLIM_VERSION_NUMBER = "1.21"
 CHIP_NAME = "ESP32-S3 N16R8"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
@@ -271,6 +271,13 @@ def _clean_profile(profile, mouse, wii=False):
         for scope in (data, data.get("in_app_gyro_mode_mappings")):
             if isinstance(scope, dict) and scope.get("srr_mapping") == "Change Profile":
                 scope["srr_mapping"] = "Default"
+        # C and Capture are the sideways hotkey's buttons, so they do nothing else:
+        # the defaults made C start a gyro calibration (Xbox, PS4, Switch 1) and
+        # Capture press PrtSc (a Windows screenshot) or the Switch's Capture.
+        for scope in (data, data.get("in_app_gyro_mode_mappings")):
+            if isinstance(scope, dict):
+                scope["c_mapping"] = "None"
+                scope["capt_mapping"] = "None"
 
 
 class _RommWindow:
