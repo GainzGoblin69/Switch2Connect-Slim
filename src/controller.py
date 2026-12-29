@@ -1663,6 +1663,8 @@ OPTICAL_GYRO_RELEASE_CALLBACK = None
 # Switch 2 Connect Slim: called with (controller, inputData) for every input packet,
 # before any gyro processing. Used by the virtual Wii Remote (Wii Real mode).
 RAW_IMU_CALLBACK = None
+# Switch 2 Connect Slim: turning faster than about 15 deg/s counts as using the controller.
+IDLE_MOTION_THRESHOLD_RAW = 250
 # MOUSE_SIDE_STICK_SCROLL: in Mouse mode, the stick on the Joy-Con that moves the
 #   mouse (optical sensor or gyro) is only a scroll wheel, and the optical
 #   sensor's own up/down stick scroll is off so it doesn't scroll twice.
@@ -4495,6 +4497,14 @@ class Controller:
                     raw_imu_cb(self, inputData)
                 except Exception:
                     pass
+
+            # Switch 2 Connect Slim: motion counts as activity too (for the idle turn-off).
+            try:
+                _g, _b = inputData.gyroscope, (getattr(self, "gyro_bias", None) or (0.0, 0.0, 0.0))
+                if max(abs(_g[0] - _b[0]), abs(_g[1] - _b[1]), abs(_g[2] - _b[2])) > IDLE_MOTION_THRESHOLD_RAW:
+                    self.last_motion_time = time.time()
+            except Exception:
+                pass
 
             # Reset inactivity timer if there is physical input change
             current_buttons = inputData.buttons & 0x03FFFFFF

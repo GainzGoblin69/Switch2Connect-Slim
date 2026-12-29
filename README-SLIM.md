@@ -1,3 +1,7 @@
+## Turn off controllers after 10 minutes idle
+
+The toggle next to **Start with Windows** turns a player's controllers off (the same as its **Disconnect** button) after 10 minutes with no buttons, sticks, motion or optical sensor movement. A pair counts as one player: using either Joy-Con keeps both on. A controller lying on a table or held still counts as idle. Press a button to wake them again.
+
 ## Sideways Joy-Cons (hotkey)
 
 Hold **C** (right Joy-Con) or **Capture** (left Joy-Con), then press **SL + SR** together on a Joy-Con:
@@ -125,7 +129,7 @@ This is a modified version of Switch 2 Connect v3.5 by TommyWabg (https://github
 - `src/virtual_wiimote.py` (new): the virtual USB Wii Remote (WinUHid, 057E:0306) for Wii Real mode.
 - `src/motion_timeline.py` (new): raw Joy-Con motion history on the Joy-Con's own clock, for Wii Real mode.
 - `src/slim.py` also re-attaches `slim.log` after `controller.py` replaces the log handlers, so the windowless .exe keeps a full log. The .exe build leaves out comtypes' test suite.
-- `src/controller.py`: an optional hook that receives each packet's raw IMU sample before gyro processing, an optional up/down scale for the Joy-Con mouse sensor, an optional scroll-only stick on the Joy-Con moving the mouse, an optional speed multiplier for the mouse sensor, and an optional wait before the gyro takes over the mouse after the Joy-Con is lifted.
+- `src/controller.py`: motion counts as activity (for the idle turn-off), an optional hook that receives each packet's raw IMU sample before gyro processing, an optional up/down scale for the Joy-Con mouse sensor, an optional scroll-only stick on the Joy-Con moving the mouse, an optional speed multiplier for the mouse sensor, and an optional wait before the gyro takes over the mouse after the Joy-Con is lifted.
 - `src/cemuhook_udp.py`, `src/virtual_controller.py`: motion for Dolphin is sent on each player's slot (player 1 = DSU pad 0), so the Dolphin profiles always match. It reuses the original engine and hides the original window.
 - `src/discoverer.py`: adds a chip-only option. When the chip isn't available, it waits and looks for the chip again instead of using the PC's Bluetooth.
 - `src/discoverer.py`, `src/controller.py`: PyBluez is now optional, because only the PC-Bluetooth route uses it.

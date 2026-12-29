@@ -137,7 +137,7 @@ discoverer.CHIP_ONLY = True
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.21"
+SLIM_VERSION_NUMBER = "1.22"
 CHIP_NAME = "ESP32-S3 N16R8"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
@@ -175,6 +175,10 @@ CATEGORIES = ["xbox", "ps4", "ps5_winuhid", "ps5_usbip", "switch1", "switch2"]
 # 3-second holds:
 #   right Joy-Con SL + SR (or GL + GR on a Pro Controller 2): Mouse mode on/off
 #   left Joy-Con SL + SR: unplug / plug in the Nunchuk (Wii Real mode)
+# Turn controllers off after this long with no buttons, sticks, motion or optical
+# sensor movement (when the toggle is on).
+AUTO_OFF_SECONDS = 10 * 60
+AUTO_OFF_POLL_MS = 5000
 COMBO_HOLD_SECONDS = 3.0
 COMBO_POLL_MS = 25
 # Hold C (right Joy-Con) or Capture (left Joy-Con), then press SL + SR on a Joy-Con:
@@ -345,6 +349,7 @@ class SlimWindow(ControllerWindow):
         self._combo_holds = {}
         self._mode_before_mouse = None
         self.root.after(COMBO_POLL_MS, self._poll_mouse_combo)
+        self.root.after(AUTO_OFF_POLL_MS, self._poll_auto_off)
         self._romm = romm_remote.RommRemote(LOG_DIR, _RommWindow(self), MODE_ORDER, SLIM_VERSION_NUMBER)
         self._romm.announce(romm_remote.start_command(APP_ROOT, HERE), APP_ROOT)
         self.root.after(1500, self._poll_romm)
@@ -357,6 +362,10 @@ class SlimWindow(ControllerWindow):
 
     def _prepare_profiles(self):
         """Create the two profiles this window uses and start in Play mode."""
+        # The app's own idle turn-off (the toggle) replaces the original engine's
+        # Auto Disconnect, which has no switch here: keep that one off.
+        if getattr(CONFIG, "auto_disconnect_mode", "OFF") != "OFF":
+            CONFIG.auto_disconnect_mode = "OFF"
         for name, mouse, wii in ((PLAY_PROFILE, False, False), (MOUSE_PROFILE, True, False),
                                  (WII_PROFILE, False, True), (WII_REAL_PROFILE, False, False)):
             if name not in CONFIG.profiles:
@@ -556,10 +565,16 @@ class SlimWindow(ControllerWindow):
         self._check_btn.pack(side=tk.LEFT, padx=(p(6), 0))
         self._button(orow, "Open Log", self._on_open_log).pack(side=tk.LEFT, padx=(p(6), 0))
         self._startup_var = tk.BooleanVar(value=bool(getattr(CONFIG, "open_when_startup", False)))
-        tk.Checkbutton(f, text="Start with Windows", variable=self._startup_var,
-                       command=self._on_startup_toggled, font=self._font(10), bg=BG, fg=TEXT,
-                       selectcolor=GRAY, activebackground=BG, activeforeground=TEXT,
-                       highlightthickness=0, bd=0, anchor=tk.W).pack(fill=tk.X, pady=(p(8), 0))
+        toggles = tk.Frame(f, bg=BG)
+        toggles.pack(fill=tk.X, pady=(p(8), 0))
+        check = dict(font=self._font(10), bg=BG, fg=TEXT, selectcolor=GRAY, activebackground=BG,
+                     activeforeground=TEXT, highlightthickness=0, bd=0, anchor=tk.W)
+        tk.Checkbutton(toggles, text="Start with Windows", variable=self._startup_var,
+                       command=self._on_startup_toggled, **check).pack(side=tk.LEFT)
+        self._auto_off_var = tk.BooleanVar(value=self._auto_off_enabled())
+        tk.Checkbutton(toggles, text="Turn off controllers after 10 minutes idle",
+                       variable=self._auto_off_var, command=self._on_auto_off_toggled,
+                       **check).pack(side=tk.LEFT, padx=(p(16), 0))
 
         self._refresh_mode_buttons()
 
@@ -793,6 +808,64 @@ class SlimWindow(ControllerWindow):
         if hint is not None:
             hint.config(text="" if connected else
                         "Press a button on a paired controller, or hold SYNC to pair a new one.")
+
+    # ------------------------------------------------------------ auto off
+    @staticmethod
+    def _auto_off_enabled():
+        return bool(CONFIG.profiles.get(PLAY_PROFILE, {}).get("slim_auto_off", False))
+
+    def _on_auto_off_toggled(self):
+        on = bool(self._auto_off_var.get())
+        CONFIG.profiles.setdefault(PLAY_PROFILE, {})["slim_auto_off"] = on
+        CONFIG.save_config()
+        self._auto_off_fired = set()
+        logger.info("Auto turn-off after 10 minutes idle: %s", "on" if on else "off")
+
+    @staticmethod
+    def _idle_seconds(vc, now_wall=None, now_perf=None):
+        """Seconds since anyone touched this player: buttons, sticks, motion or the
+        optical sensor, on any of its Joy-Cons (so a Joy-Con resting in a pair
+        doesn't count against the one being used)."""
+        now_wall = time.time() if now_wall is None else now_wall
+        now_perf = time.perf_counter() if now_perf is None else now_perf
+        idle = None
+        for c in getattr(vc, "controllers", None) or []:
+            if c is None:
+                continue
+            ages = []
+            for attr in ("last_input_time", "last_motion_time"):
+                t = getattr(c, attr, None)
+                if t:
+                    ages.append(now_wall - float(t))
+            optical = getattr(c, "_optical_last_active", None)
+            if optical:
+                ages.append(now_perf - float(optical))
+            if ages:
+                age = min(ages)
+                idle = age if idle is None else min(idle, age)
+        return idle
+
+    def _poll_auto_off(self):
+        if getattr(self, "is_quitting", False):
+            return
+        try:
+            fired = self.__dict__.setdefault("_auto_off_fired", set())
+            vcs = list(getattr(self, "current_controllers", None) or [])
+            live = {id(vc) for vc in vcs if vc is not None}
+            fired &= live
+            if self._auto_off_enabled() and not self._slim_busy:
+                for index, vc in enumerate(vcs):
+                    if vc is None or id(vc) in fired:
+                        continue
+                    idle = self._idle_seconds(vc)
+                    if idle is not None and idle >= AUTO_OFF_SECONDS:
+                        fired.add(id(vc))
+                        logger.info("Auto turn-off: Player %d idle for %d minutes, turning off",
+                                    index + 1, int(idle // 60))
+                        self._on_disconnect(index)
+        except Exception:
+            logger.debug("auto turn-off check failed", exc_info=True)
+        self.root.after(AUTO_OFF_POLL_MS, self._poll_auto_off)
 
     def _on_disconnect(self, index):
         blocks = getattr(self, "players_info", None) or []
