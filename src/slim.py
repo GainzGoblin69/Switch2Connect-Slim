@@ -176,7 +176,12 @@ CATEGORIES = ["xbox", "ps4", "ps5_winuhid", "ps5_usbip", "switch1", "switch2"]
 #   right Joy-Con SL + SR (or GL + GR on a Pro Controller 2): Mouse mode on/off
 #   left Joy-Con SL + SR: unplug / plug in the Nunchuk (Wii Real mode)
 COMBO_HOLD_SECONDS = 3.0
-COMBO_POLL_MS = 50
+COMBO_POLL_MS = 25
+# Hold C (right Joy-Con) or Capture (left Joy-Con), then press SL + SR on a Joy-Con:
+# that Joy-Con becomes its own sideways controller (press again to go back).
+HOTKEY_MODIFIERS = 0x00004000 | 0x00002000          # C, Capture
+SIDE_BUTTONS = {"left": (0x00200000, 0x00100000),     # SL_L, SR_L
+                "right": (0x00000020, 0x00000010)}    # SL_R, SR_R
 COMBO_ACTIONS = (
     ("mouse", 0x00000020, 0x00000010),    # right Joy-Con: SL_R + SR_R
     ("mouse", 0x02000000, 0x01000000),    # Pro Controller 2: GL + GR
@@ -846,8 +851,9 @@ class SlimWindow(ControllerWindow):
             hint = MODE_HINTS["Mouse"] + f" Other buttons still act as {base}."
         else:
             hint = MODE_HINTS.get(current, "")
-            hint = (hint + "\n" if hint else "") + \
-                "Tip: hold SL + SR on the right Joy-Con for 3 seconds to switch to Mouse mode and back."
+            hint = (hint + "\n" if hint else "") + (
+                "Tip: hold SL + SR on the right Joy-Con for 3 seconds to switch to Mouse mode and back. "
+                "Hold C (or Capture) and press SL + SR on a Joy-Con to make it its own sideways controller.")
         manager = getattr(self, "_wiimotes", None)
         if current == "Wii Real" and manager is not None and manager.last_error:
             hint = "Couldn't create a virtual Wii Remote: " + manager.last_error
@@ -991,19 +997,47 @@ class SlimWindow(ControllerWindow):
                 return action
         return None
 
+    @staticmethod
+    def _joycon_side(c):
+        try:
+            if c.is_joycon_left():
+                return "left"
+            if c.is_joycon_right():
+                return "right"
+        except Exception:
+            pass
+        return None
+
     def _poll_mouse_combo(self):
-        """Watch every controller for a 3-second SL + SR hold."""
+        """Watch every controller for a 3-second SL + SR hold, and for the
+        C/Capture + SL + SR sideways hotkey."""
         if getattr(self, "is_quitting", False):
             return
         try:
             now = time.monotonic()
             seen = set()
-            for vc in list(getattr(self, "current_controllers", None) or []):
-                for c in list(getattr(vc, "controllers", None) or []) if vc is not None else []:
-                    if c is None:
-                        continue
+            pads = [(vc, c) for vc in list(getattr(self, "current_controllers", None) or []) if vc is not None
+                    for c in list(getattr(vc, "controllers", None) or []) if c is not None]
+            modifier = any(int(getattr(c, "_prev_idle_buttons", 0) or 0) & HOTKEY_MODIFIERS
+                           for _, c in pads)
+            latched = self.__dict__.setdefault("_sideways_latched", set())
+            for vc, c in pads:
+                buttons = int(getattr(c, "_prev_idle_buttons", 0) or 0)
+                side = self._joycon_side(c)
+                pair = SIDE_BUTTONS.get(side)
+                both = bool(pair and buttons & pair[0] and buttons & pair[1])
+                if not both:
+                    latched.discard(id(c))
+                elif modifier and id(c) not in latched:
+                    latched.add(id(c))           # once per press; let go of SL + SR to use it again
+                    self._toggle_sideways(vc, c)
+            for vc, c in pads:
                     key = id(c)
                     seen.add(key)
+                    if modifier or key in latched:
+                        # The sideways hotkey is in use: don't start the 3-second holds.
+                        self._combo_holds.pop(key, None)
+                        continue
                     held = self._combo_held(int(getattr(c, "_prev_idle_buttons", 0) or 0))
                     state = self._combo_holds.get(key)
                     if not held:
@@ -1042,8 +1076,9 @@ class SlimWindow(ControllerWindow):
         if self._current_mode() == target:
             self._play_chime(vc, rising=(target == "Mouse"))
 
-    def _play_pattern(self, vc, frames):
-        """Play [(VibrationData, seconds), ...] on every controller of this player.
+    def _play_pattern(self, vc, frames, only=None):
+        """Play [(VibrationData, seconds), ...] on every controller of this player
+        (or just ``only``).
 
         Runs on the controllers' own event loop, so the timing doesn't depend on
         the window. Ends with an "off" frame.
@@ -1051,6 +1086,8 @@ class SlimWindow(ControllerWindow):
         from controller import VibrationData
         loop = getattr(vc, "loop", None)
         controllers = [c for c in (getattr(vc, "controllers", None) or []) if c is not None]
+        if only is not None:
+            controllers = [only]
         if loop is None or not controllers:
             return
         off = VibrationData(lf_amp=0, hf_amp=0)
@@ -1085,6 +1122,99 @@ class SlimWindow(ControllerWindow):
                                CHIRP_SWEEP_SECONDS))
             frames.append((off, CHIRP_GAP_SECONDS))
         return frames
+
+    def _toggle_sideways(self, vc, c):
+        """C/Capture + SL + SR on a Joy-Con.
+
+        In a pair: split it off as its own sideways controller (the other half
+        stays upright). On its own: sideways <-> upright; going upright joins it
+        back with a single Joy-Con of the other side if there is one."""
+        side = self._joycon_side(c)
+        if side is None or self._slim_busy:
+            return
+        slots = list(discoverer.VIRTUAL_CONTROLLERS)
+        index = next((i for i, v in enumerate(slots) if v is vc), None)
+        if index is None:
+            return
+        switch1 = getattr(vc, "mode", None) == "Switch1"
+
+        def save(controller, mode):
+            a = getattr(getattr(controller, "device", None), "address", None)
+            if a:
+                CONFIG.joycon_hold_mode[a] = mode
+
+        if not vc.is_single():
+            other = next((x for x in vc.controllers if x is not c), None)
+            if not switch1:
+                save(c, "Horizontal")
+                if other is not None:
+                    save(other, "Vertical")
+                CONFIG.save_config()
+            logger.info("Sideways hotkey: %s Joy-Con split off%s", side,
+                        "" if switch1 else " as a sideways controller")
+            self._play_pattern(vc, self._sideways_frames("sideways"), only=c)
+            discoverer.split_controller(index)
+            return
+        if switch1:
+            # Switch 1 mode keeps Joy-Cons upright (the game decides); just join back.
+            partner = self._single_partner(slots, index, side)
+            if partner is not None:
+                logger.info("Sideways hotkey: Joy-Cons joined back together")
+                self._play_pattern(vc, self._sideways_frames("joined"), only=c)
+                discoverer.merge_controllers(index, partner)
+            return
+        if getattr(vc, "hold_mode", "Vertical") != "Horizontal":
+            vc.hold_mode = "Horizontal"
+            save(c, "Horizontal")
+            CONFIG.save_config()
+            logger.info("Sideways hotkey: %s Joy-Con is now sideways", side)
+            self._play_pattern(vc, self._sideways_frames("sideways"), only=c)
+            self._render_controllers()
+            return
+        partner = self._single_partner(slots, index, side)
+        vc.hold_mode = "Vertical"
+        save(c, "Vertical")
+        if partner is not None:
+            for x in getattr(slots[partner], "controllers", None) or []:
+                save(x, "Vertical")
+            slots[partner].hold_mode = "Vertical"
+        CONFIG.save_config()
+        if partner is not None:
+            logger.info("Sideways hotkey: Joy-Cons joined back together")
+            self._play_pattern(vc, self._sideways_frames("joined"), only=c)
+            discoverer.merge_controllers(index, partner)
+        else:
+            logger.info("Sideways hotkey: %s Joy-Con is upright again", side)
+            self._play_pattern(vc, self._sideways_frames("upright"), only=c)
+            self._render_controllers()
+
+    @staticmethod
+    def _single_partner(slots, index, side):
+        """Slot of a single Joy-Con of the other side, or None."""
+        want = "right" if side == "left" else "left"
+        for i, v in enumerate(slots):
+            if i == index or v is None or not v.is_single():
+                continue
+            cs = [x for x in (getattr(v, "controllers", None) or []) if x is not None]
+            if cs and SlimWindow._joycon_side(cs[0]) == want:
+                return i
+        return None
+
+    @staticmethod
+    def _sideways_frames(kind):
+        """sideways: two quick high taps. upright: one low note. joined: three rising taps."""
+        from controller import VibrationData
+        off = VibrationData(lf_amp=0, hf_amp=0)
+        thump = VibrationData(**NUNCHUK_THUMP)
+
+        def note(code, amp=CHIRP_HF_AMP):
+            return VibrationData(lf_freq=0x0E1, lf_amp=0, hf_freq=code, hf_amp=amp)
+        if kind == "sideways":
+            return [(thump, 0.03), (note(0x1E0), 0.05), (off, 0.05), (note(0x1E0), 0.05)]
+        if kind == "upright":
+            return [(thump, 0.03), (note(0x150), 0.12)]
+        return [(thump, 0.03), (note(0x170), 0.04), (off, 0.03), (note(0x1A0), 0.04), (off, 0.03),
+                (note(0x1D0), 0.06), (thump, 0.04)]
 
     def _toggle_nunchuk_from_controller(self, vc):
         """Left Joy-Con SL + SR: unplug or plug in this player's Nunchuk (Wii Real only)."""

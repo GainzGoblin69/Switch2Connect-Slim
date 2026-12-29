@@ -1,3 +1,12 @@
+## Sideways Joy-Cons (hotkey)
+
+Hold **C** (right Joy-Con) or **Capture** (left Joy-Con), then press **SL + SR** together on a Joy-Con:
+- On a paired Joy-Con: it splits off and becomes its own **sideways** controller (two quick high taps). The other Joy-Con becomes its own upright controller. Do the same on it (hold C or Capture, press its SL + SR) to make it sideways too.
+- On a sideways Joy-Con: it goes back upright. If the other Joy-Con is also on its own, the two join back into one controller (three rising taps). Otherwise it just stands upright (one low note).
+- Each Joy-Con remembers sideways or upright for next time.
+- In Switch 1 mode the game decides how a single Joy-Con is held, so the hotkey only splits and joins.
+- While C or Capture is held, the 3-second SL + SR holds (Mouse, Nunchuk) don't start.
+
 # Switch 2 Connect Slim
 
 A stripped-down window for Switch 2 Connect v3.5. It's for playing with the ESP32-S3 chip only.
