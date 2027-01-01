@@ -137,7 +137,7 @@ discoverer.CHIP_ONLY = True
 # matching the "Switch2Connect Wii P1-P4" profiles.
 cemuhook_udp.PAD_BY_PLAYER_SLOT = True
 
-SLIM_VERSION_NUMBER = "1.22"
+SLIM_VERSION_NUMBER = "1.23"
 CHIP_NAME = "ESP32-S3 N16R8"
 SLIM_VERSION = f"Slim {SLIM_VERSION_NUMBER} (based on v3.5)"
 
@@ -326,6 +326,12 @@ class _RommWindow:
     def players(self):
         return sum(1 for vc in (getattr(self.w, "current_controllers", None) or [])
                    if vc is not None and getattr(vc, "controllers", None))
+
+    def pads(self):
+        """What each of those players holds, in the same order, for RomM TV's pictures of who's who."""
+        return [romm_remote.kind([getattr(getattr(c, "controller_info", None), "product_id", 0) for c in list(vc.controllers)])
+                for vc in (getattr(self.w, "current_controllers", None) or [])
+                if vc is not None and getattr(vc, "controllers", None)]
 
 
 class SlimWindow(ControllerWindow):

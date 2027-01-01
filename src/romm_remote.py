@@ -58,6 +58,14 @@ def start_command(app_root, here):
     return [windowless if os.path.exists(windowless) else python, os.path.join(here, "slim.py"), "--background"]
 
 
+KINDS = {0x2006: "left", 0x2067: "left", 0x2007: "right", 0x2066: "right", 0x2009: "pro", 0x2069: "pro", 0x2073: "gamecube"}
+
+
+def kind(products):
+    """What a player holds, by the product numbers of their controllers: two Joy-Cons are a pair."""
+    return "pair" if len(products) > 1 else KINDS.get(products[0] if products else 0, "pro")
+
+
 class RommRemote:
     """`window` needs: current_mode(), switch(name), busy(), missing_driver(name),
     remember(name or None), left_in_mouse(previous) and players()."""
@@ -157,6 +165,7 @@ class RommRemote:
         status = {
             "pid": os.getpid(), "version": self.version, "mode": self.window.current_mode(),
             "request": self.request, "ok": self.ok, "error": self.error, "players": self.window.players(),
+            "pads": self.window.pads(),
         }
         if self.window.busy():
             return

@@ -18,6 +18,7 @@ class Window:
     def remember(self, name): self.saved = name
     def left_in_mouse(self, previous): self.mouse_back = previous
     def players(self): return 1
+    def pads(self): return ["pair"]
 
     def switch(self, name):
         if not self.stuck:
@@ -55,6 +56,10 @@ assert ask("a", "Xbox")["ok"] and w.mode == "Xbox" and w.saved == "PS5"
 s = ask("b", "Switch 1"); assert w.mode == "Switch 1" and s["request"] == "b" and s["mode"] == "Switch 1"
 ask("c", "Xbox"); ask("d", "Wii Real"); assert w.mode == "Wii Real" and w.saved == "PS5"
 done(); assert w.mode == "PS5" and w.saved is None and status()["request"] is None
+
+# Who holds what
+assert status()["pads"] == ["pair"]
+assert [romm_remote.kind(p) for p in ([0x2067, 0x2066], [0x2067], [0x2066], [0x2069], [0x2073], [0])] == ["pair", "left", "right", "pro", "gamecube", "pro"]
 
 # RomM TV crashed: the file stays, but its process is gone
 ask("e", "Switch 1"); running.clear(); r.poll(); assert w.mode == "PS5"; running.add(42)
